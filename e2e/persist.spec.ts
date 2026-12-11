@@ -1,7 +1,7 @@
 // What overwrites stored data: saving and renaming the current preset, copying onto a user preset, and the global
 // settings. Each asks first, and nothing of the kind reaches the pedal before the dialog's yes.
 import type { Page } from '@playwright/test';
-import { PERSISTENT, connect, copyButton, currentPreset, expect, presetButton, receivedOpcodes, test } from './helpers';
+import { PERSISTENT, READS, connect, copyButton, currentPreset, expect, expectAccessible, presetButton, receivedOpcodes, test } from './helpers';
 
 const persistent = async (page: Page) => (await receivedOpcodes(page)).filter((op) => PERSISTENT.includes(op));
 const stored = (page: Page, index: number) => page.evaluate((i) => window.__pedal!.sim.presets[i], index);
@@ -265,4 +265,58 @@ test('settings: the jack type decides which targets are offered; the pedal’s o
   await panel.getByRole('button', { name: 'Read again' }).click();
   await expect(panel.getByRole('slider', { name: 'Master volume' })).toHaveValue('73');
   await expect(panel.getByRole('button', { name: 'Discard changes' })).toBeDisabled();
+});
+
+test('settings: read from the pedal every time the panel opens, with one read and no write (SB-026)', async ({ page }) => {
+  await connect(page);
+  expect(await receivedOpcodes(page)).toEqual(READS);
+  // the master volume is turned on the pedal before the panel is opened: the pedal reports nothing
+  await page.evaluate(() => window.__pedal!.sim.hand.setSetting(0x0202, 56));
+  await page.getByRole('button', { name: 'Pedal settings' }).click();
+  const panel = page.getByRole('dialog', { name: 'Pedal settings' });
+  await expect(panel.getByRole('slider', { name: 'Master volume' })).toHaveValue('56');
+  await expect(panel.getByTestId('settings-read-at')).toHaveText(/^As read from the pedal at \d.*\.$/);
+  await expect(panel.getByRole('button', { name: /^Write 0 changes/ })).toBeDisabled(); // what was read is not a change
+  expect(await receivedOpcodes(page)).toEqual([...READS, '12 10']);
+  await expectAccessible(page);
+
+  // while the panel is open nothing is read by itself: no polling
+  await page.evaluate(() => window.__pedal!.sim.hand.setSetting(0x0202, 61));
+  await page.waitForTimeout(1500);
+  await expect(panel.getByRole('slider', { name: 'Master volume' })).toHaveValue('56');
+  expect(await receivedOpcodes(page)).toEqual([...READS, '12 10']);
+  // the window comes back from another program: one more read; "Read again" does it on request
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(panel.getByRole('slider', { name: 'Master volume' })).toHaveValue('61');
+  await page.evaluate(() => window.__pedal!.sim.hand.setSetting(0x0203, 2));
+  await panel.getByRole('button', { name: 'Read again' }).click();
+  await expect(panel.getByRole('slider', { name: 'Display brightness' })).toHaveValue('2');
+  expect(await receivedOpcodes(page)).toEqual([...READS, '12 10', '12 10', '12 10']);
+
+  // closed and opened again: read again, and a change being made in the panel is kept when the window comes back
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await page.evaluate(() => window.__pedal!.sim.hand.setSetting(0x0202, 40));
+  await page.getByRole('button', { name: 'Pedal settings' }).click();
+  await expect(panel.getByRole('slider', { name: 'Master volume' })).toHaveValue('40');
+  await panel.getByLabel('USB records').selectOption({ label: 'Dry signal' });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(async () => (await receivedOpcodes(page)).length).toBe(READS.length + 5);
+  await expect(panel.getByRole('button', { name: 'Write 1 change to the pedal…' })).toBeEnabled();
+  // reads only, in the whole session
+  expect(await receivedOpcodes(page)).toEqual([...READS, '12 10', '12 10', '12 10', '12 10', '12 10']);
+  expect(await persistent(page)).toEqual([]);
+});
+
+test('settings: with the pedal unplugged the panel shows the last values and says when they were read', async ({ page }) => {
+  await connect(page);
+  await page.evaluate(() => window.__pedal!.unplug());
+  await expect(page.getByTestId('unplugged')).toBeVisible();
+  const before = (await receivedOpcodes(page)).length;
+  await page.getByRole('button', { name: 'Pedal settings' }).click();
+  const panel = page.getByRole('dialog', { name: 'Pedal settings' });
+  await expect(panel.getByTestId('settings-read-at')).toHaveText(/^As read from the pedal at \d.*\. The pedal is not connected now\.$/);
+  await expect(panel.getByRole('slider', { name: 'Master volume' })).toBeDisabled();
+  await expect(panel.getByRole('button', { name: 'Read again' })).toBeDisabled();
+  expect((await receivedOpcodes(page)).length).toBe(before);
+  await expectAccessible(page);
 });

@@ -155,12 +155,20 @@ test('about: version, hardware status, catalogue and thanks', async ({ page, isM
   await page.getByRole('button', { name: 'About, hardware status and terms of use' }).click();
   const about = page.getByRole('dialog', { name: 'Smart Box Editor' });
   await expect(about.getByTestId('app-version')).toHaveText('development build');
-  await expect(about.getByTestId('hardware-summary')).toContainText('firmware V1.0.5, editor version 2026.12.10.2');
+  await expect(about.getByTestId('hardware-summary')).toContainText('firmware V1.0.5, editor versions 2026.12.10.2 and 2026.12.11.1');
+  await expect(about.getByTestId('hardware-summary')).toContainText('the pedal can stop answering after a replug until it is switched off and on (seen once in two)');
   await expect(about.getByRole('row', { name: /Writing from the browser: live changes/ })).toContainText('Verified on a pedal');
   await expect(about.getByRole('row', { name: /Writing from the browser: save and rename/ })).toContainText('Verified on a pedal');
   await expect(about.getByRole('row', { name: /Copying a preset/ })).toContainText('Simulator only');
   await expect(about.getByRole('row', { name: /Looper: record/ })).toContainText('Simulator only');
-  await expect(about.getByRole('row', { name: /Global settings from the editor/ })).toContainText('Simulator only');
+  // the second run on a pedal (SB-024)
+  for (const verified of [/Global settings from the editor/, /Backups from the editor/, /^Chain order/, /^Connecting by itself/, /Unplugging and plugging in again/, /Asking before unsaved changes are left/, /^Following the pedal/]) {
+    await expect(about.getByRole('row', { name: verified })).toContainText('Verified on a pedal');
+  }
+  for (const simulated of [/^Footswitch assignment/, /^Drum rhythm and volume/, /The unsaved-changes button/]) {
+    await expect(about.getByRole('row', { name: simulated })).toContainText('Simulator only');
+  }
+  await expect(about.getByRole('row', { name: /Unplugging and plugging in again/ })).toContainText('seen once in two');
   await expect(about.getByRole('row', { name: /Reading from the browser/ })).toContainText('Verified on a pedal');
   await expect(about.getByRole('row', { name: /Receiving in the browser/ })).toContainText('Verified on a pedal');
   // the shipped catalogue, with where it comes from and the licence its source asks for

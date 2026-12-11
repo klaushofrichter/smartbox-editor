@@ -21,13 +21,16 @@ effect and parameter names are those of their owners and are used only to descri
 risk, without any warranty: see the [terms of use](TERMS.md).
 
 **Hardware status.** The messages the editor uses were verified on a Smart Box (firmware V1.0.5) by a native
-program. On 11 December 2026 the editor itself (version 2026.12.10.2, in Chrome on a Mac) was run on a pedal:
-connecting, following the pedal, the self-test's reads, selecting presets, preset volume, modules, an effect and a
-parameter with the catalogue, save and rename through the dialogs, and the tuner, looper-screen and drum buttons all
-worked, each write acknowledged and read back. **Tried only against a simulated pedal so far:** copying a preset,
-the looper controls, chain order, footswitch assignment, global settings and backups from the editor, a parameter
-knob turned by hand while connected, and connecting by itself after a replug. The About panel shows the current
-status in detail.
+program. On 11 December 2026 the editor itself (versions 2026.12.10.2 and 2026.12.11.1, in Chrome on a Mac) was run
+on a pedal twice: connecting, also by itself when the page opens, following the pedal (a footswitch, preset changes,
+a knob turned by hand), the self-test's reads, selecting presets, preset volume, modules, an effect and a parameter
+with the catalogue, chain order, save and rename through the dialogs, a global setting through the settings panel,
+a backup of all 100 presets, and the tuner, looper-screen and drum buttons all worked, each write acknowledged and
+read back. **Plugging the pedal in again** works, but the pedal can stop answering after a replug until it is
+switched off and on (seen once in two): see [If the pedal stops answering](#if-the-pedal-stops-answering).
+**Tried only against a simulated pedal so far:** copying a preset, the looper controls, drum rhythm and volume with
+the drum editor closed, footswitch assignment, and the three states of the unsaved-changes button. The About panel
+shows the current status in detail.
 
 ![The editor: preset list, signal chain, preset volume and tempo, and the DLY module's parameters](docs/screenshots/editor.png)
 
@@ -48,7 +51,8 @@ status in detail.
 | Effects | The nine modules (NR, FX1, DRV, AMP, IR, EQ, FX2, DLY, RVB): on/off, effect and every parameter, in both directions (turn a knob on the pedal and the slider follows). Sync switches turn a time or rate into a note value. The AMP's amp models or Clone |
 | Chain | Move modules along the signal chain; DRV, AMP, IR and EQ move as one block |
 | Preset values | Preset volume, tempo, tap tempo |
-| Pedal settings | Master volume, brightness, input, record and monitor levels, USB record mode, re-amp, energy saving, the EXP/FS jack and its targets, power options. Collected first, then written after one question that lists them |
+| Footswitches | Which modules the left and the right footswitch switch in stomp mode: assign and remove, live like any other change to the preset; an assignment made on the pedal shows at once |
+| Pedal settings | Master volume, brightness, input, record and monitor levels, USB record mode, re-amp, energy saving, the EXP/FS jack and its targets, power options. Read from the pedal each time the panel opens; changes are collected first, then written after one question that lists them |
 | Tuner, looper, drums | Open and close the tuner and the looper screen; looper record, play, stop, delete (asks first), record and play volume, Pre/Post; drum machine editor, play/stop, rhythm, volume. The pedal does not report their state, and the editor cannot see what the looper is doing: it shows what it last sent |
 | Backups | All 100 presets into one file (read requests only); open a backup and compare it with the pedal, preset by preset |
 | Tools | Review unsaved changes (or compare with the stored preset while the pedal has not said whether there are any), a self-test (reads, optionally two live writes that are put back), the activity log with every message decoded |
@@ -59,10 +63,22 @@ status in detail.
 
 <img src="docs/screenshots/looper.png" alt="The looper panel: record, play, stop, delete, volumes and placement, each shown as last sent, with a note that the editor cannot see the looper" width="700">
 
+<img src="docs/screenshots/footswitches.png" alt="The footswitch panel: for the left and the right footswitch, the nine modules as buttons, pressed where a module is assigned" width="700">
+
 ### Not yet
 
 Left out on purpose until they are verified on a pedal: importing preset files, restoring a backup to the pedal,
-IR and Clone uploads, saving or renaming a preset that is not the current one, Bluetooth.
+IR and Clone uploads, saving or renaming a preset that is not the current one, a module on both footswitches at
+once, switching the footswitches between preset mode and stomp mode.
+
+### What the editor cannot see
+
+- **Bluetooth.** Switching Bluetooth on or off on the pedal tells the editor nothing, and the pedal's settings read
+  the same either way: the editor neither shows nor switches it.
+- **Settings changed on the pedal by hand**, such as the master volume, are not reported. The settings panel reads
+  them each time it opens, and **Read again** does it on request.
+- **Tuner, looper and drums**: the pedal reports none of them, so the editor shows what it last sent.
+- **The footswitch mode** (preset mode or stomp mode) is not reported and cannot be read.
 
 ### Effect names and ranges: the catalogue
 
@@ -100,18 +116,42 @@ app (`src/lib/catalog/public-catalog.json`; the numbers of effects and parameter
   afterwards: when it is opened, and when the pedal is plugged in while it is open. Connecting only reads. Once the
   terms are accepted, the ⓘ panel also opens at the start of a browser session in which no pedal is connected.
 - When the pedal is unplugged, a warning says so; the presets shown are then those of the last connection, and
-  nothing can be changed. When the pedal is back the editor connects again after a few seconds and reads everything
-  anew; nothing that was waiting to be sent is sent then. **Disconnect** keeps the editor disconnected until you
+  nothing can be changed. When the pedal is back the editor connects again and reads everything anew (at once when
+  the pedal was away for six seconds or more, else when six seconds have passed since it was unplugged); nothing that was waiting to be sent is sent then. **Disconnect** keeps the editor disconnected until you
   choose Connect device again.
 - The demo never touches a pedal.
 - The editor never sends a factory reset or a firmware update: the protocol library cannot build those messages.
   Saving, renaming, copying a preset, settings and deleting the looper's loop ask first, every time.
 - A copy changes what is stored, not what the pedal plays: after copying onto the current preset, select it again
   to hear the copy.
-- If the pedal stops answering, the editor stops sending and says so; **Reconnect** leaves the MIDI port alone for a
-  few seconds and connects again. The editor does not do that by itself.
+- If the pedal stops answering, the editor stops sending and says so. It does not try again by itself: see
+  [If the pedal stops answering](#if-the-pedal-stops-answering).
 - The activity log (☰) shows every message in both directions, decoded, and can be saved as a text file: useful
   when something does not work as expected.
+
+## Troubleshooting
+
+### If the pedal stops answering
+
+The editor then stops sending and shows a banner; nothing stored on the pedal is lost. Try these in order:
+
+1. **Reconnect** (the button in the banner). The editor leaves the MIDI port alone for a few seconds, then connects
+   again. Close other programs that use the pedal first.
+2. **Switch the pedal off and on.** The editor connects again when the pedal is back. Unsaved changes to the
+   current preset are gone then; stored presets and settings stay. This is what helps when the pedal went silent
+   after its cable was pulled and plugged in again, which was seen once in two tries.
+3. **Restart the browser**: close all its windows, not only the tab, then open the page again. A browser can keep
+   listing the pedal and still get no answers, for example after the computer's MIDI service was restarted.
+
+The activity log (☰) shows what was sent last and can be saved as a text file.
+
+### Other things
+
+- **"No Smart Box found"**: connect the pedal by USB, switch it on, and close other programs that use it.
+- **The browser does not ask about MIDI devices**, or connecting says it is not allowed: allow "MIDI devices" for
+  the site in the address bar, then connect again.
+- **A note that another program seems to be talking to the pedal**: close the other editor; two at once confuse
+  each other.
 
 ## Development
 

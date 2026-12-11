@@ -6,6 +6,7 @@
   import DesktopOnly, { isPhone } from './components/DesktopOnly.svelte';
   import Dialog from './components/Dialog.svelte';
   import DiffTable from './components/DiffTable.svelte';
+  import FootswitchPanel from './components/FootswitchPanel.svelte';
   import ModulePanel from './components/ModulePanel.svelte';
   import QuestionDialog from './components/QuestionDialog.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
@@ -15,6 +16,7 @@
   import { midiSupport } from './lib/device';
   import type { DiffRow } from './lib/diff';
   import { HARDWARE_SUMMARY } from './lib/hardware';
+  import { SILENCE_REMEDIES } from './lib/silence';
   import { CLONE_MODULE, MODULES, PRESET_COUNT, TEMPO_MAX, TEMPO_MIN, USER_PRESET_COUNT, presetLabel } from './lib/protocol/index.js';
   import { APP_VERSION, editor } from './lib/store.svelte';
 
@@ -214,11 +216,15 @@
   {/if}
 
   {#if editor.status === 'stopped'}
-    <div class="banner-box calm" role="alert">
+    <div class="banner-box calm" role="alert" data-testid="silent">
       <div>
         <strong>The pedal has stopped answering, so the editor has stopped sending.</strong>
-        Nothing is lost on the pedal. Close other programs that use it, then reconnect: the editor leaves the MIDI port
-        alone for a few seconds first. If that does not help, unplug the pedal, plug it in again and reload this page.
+        Nothing stored on the pedal is lost. Try these in order:
+        <ol class="remedies">
+          {#each SILENCE_REMEDIES as remedy (remedy.step)}
+            <li><strong>{remedy.step}.</strong> {remedy.note}</li>
+          {/each}
+        </ol>
         <span class="muted-on">({editor.stopReason})</span>
       </div>
       <button class="btn" onclick={() => editor.reconnect()}>Reconnect</button>
@@ -362,6 +368,7 @@
         </section>
 
         {#if editor.live}
+          <FootswitchPanel />
           <ModulePanel module={editor.selectedModule} />
         {/if}
         {#if editor.kind === 'usb' && !editor.catalog}
@@ -481,6 +488,11 @@
   }
   .muted-on {
     font-size: 0.9rem;
+  }
+  .remedies {
+    margin: 6px 0;
+    padding-left: 1.4rem;
+    line-height: 1.5;
   }
   .demo-note {
     margin: 0 24px 10px;

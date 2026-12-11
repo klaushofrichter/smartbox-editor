@@ -2,12 +2,12 @@
 //   npm run screenshots
 // They are written to docs/screenshots/ at twice the size of the 1440 × 900 window. SCREENSHOT_COPY_DIR names a
 // folder that gets a copy of each.
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { connect, currentPreset, expect, moduleButton, openDemo, presetButton, test } from './helpers';
 
-async function shot(page: Page, name: string) {
+async function shot(page: Page | Locator, name: string) {
   const path = `docs/screenshots/${name}.png`;
   await page.screenshot({ path });
   const copy = process.env.SCREENSHOT_COPY_DIR;
@@ -103,6 +103,17 @@ test('looper', async ({ page }) => {
   await expect(looper.getByTestId('looper-transport-state')).toHaveText('last sent: play');
   await page.mouse.move(700, 880);
   await shot(page, 'looper');
+});
+
+test('footswitches', async ({ page }) => {
+  await openDemo(page, false);
+  await presetButton(page, 'P12').click();
+  const section = page.getByTestId('footswitches');
+  const nr = section.getByRole('button', { name: 'NR on the left footswitch' });
+  await nr.click();
+  await expect(nr).toHaveAttribute('aria-pressed', 'true');
+  await page.mouse.move(700, 880);
+  await shot(section, 'footswitches');
 });
 
 test('copy', async ({ page }) => {

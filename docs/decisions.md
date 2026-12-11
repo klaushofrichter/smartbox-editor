@@ -232,3 +232,66 @@ that acts on them.
   the drum editor showed when it was opened, and neither started the drums (specification section 2). Turning the
   master volume on the pedal by hand sends no report either, so the settings panel's "read again" stays the way to
   see it.
+- **SB-024 · 2026-12-11 · Claude** — Hardware status after the second run of the editor on a pedal (11 December
+  2026, firmware V1.0.5, editor version 2026.12.11.1 in Chrome on a Mac; the research repository's test plan and its
+  specification, sections 4.1 and 6).
+  (1) **Verified on a pedal now**, and no longer "simulator only" in About, the README and `CLAUDE.md`: connecting
+  by itself when the page opens (the reads of a connection and nothing else); chain order from the editor (`11 44`,
+  a module one place and back); one global setting through the settings panel (`11 11`, with the question and the
+  read afterwards); a backup from the editor (100 reads and nothing else, every preset equal to the same preset of
+  an earlier backup); a parameter knob turned by hand, followed step by step; and the question before unsaved
+  changes are left ("Discard and switch").
+  (2) **Unplugging and plugging in again works, but the pedal can stop answering after a replug until it is
+  switched off and on (seen once in two).** The unplug was shown at once both times. After the first replug the
+  pedal answered nobody, also not a native program, until it was switched off and on; the editor did what SB-007
+  and SB-015 ask: one attempt, then it stopped sending and said so. The second replug connected by itself. Nothing
+  stored on the pedal was harmed.
+  (3) **Still simulator only:** copying a preset, the looper controls, drum rhythm and volume with the drum editor
+  closed (SB-022), footswitch assignment (SB-027), and the three states of the unsaved-changes button (SB-020, newer
+  than that run).
+  (4) **The "pedal has stopped answering" banner names three remedies, in this order:** Reconnect; switch the pedal
+  off and on; restart the browser. The second is what ended the silence after the replug. The third is for what
+  the same run showed about the browser: after the computer's MIDI service had been restarted, Chrome still listed
+  the port and got no answers until Chrome itself was restarted. The earlier advice to unplug the pedal and reload
+  the page is gone: a replug is what preceded the silence, and a reload does not restart the browser's MIDI. The
+  activity log's line says the same in one sentence. The texts are in `src/lib/silence.ts`.
+  (5) **Bluetooth is invisible to the editor**: switching it on or off on the pedal sends no report, and the
+  settings read the same in both states. The README's limitations and the settings panel say so.
+- **SB-025 · 2026-12-11 · Claude** — What the six-second rest of the MIDI ports (SB-007, SB-015) is counted from. In
+  the second run the editor connected 1.5 s after the ports came back from an unplug of 17 s; that was the code's
+  behaviour but written down nowhere. It is deliberate now: **the rest counts from the moment the editor last let
+  go of the ports**, by closing them (Disconnect, a failed attempt, Reconnect) or by losing them to an unplug, **not
+  from the ports' reappearance**. The reason for the rest is the one silence that ended after six seconds without
+  any program on the port; ports that are unplugged are open to nobody, so that time counts. Consequences: a pedal
+  that was away for six seconds or longer is connected to as soon as it is back; one that is back sooner waits for
+  what is left of the six seconds; Reconnect closes the ports itself and therefore always rests in full; a click on
+  **Connect device** is the user's decision and is not held back. The rest is not lengthened: the silence after the
+  replug (SB-024) was on the pedal's side, it outlasted Reconnect's rest and a native program's attempts alike, and
+  only switching the pedal off and on ended it. `restLeft` in `src/lib/store.svelte.ts` is the rule; the unit tests
+  and a browser test hold it.
+- **SB-026 · 2026-12-11 · Claude** — The settings panel reads the global settings every time it opens. In the second
+  run the master volume was turned on the pedal by hand; the pedal reports no settings change (specification
+  section 6), so the panel kept showing the old value until "Read again". Now: (1) opening the panel sends one
+  `12 10`, and so does the window getting the focus back while the panel is open (coming back from the pedal or
+  another program); "Read again" stays; (2) never on a timer: the editor does not poll; (3) the panel says when
+  the values shown were read ("As read from the pedal at …"), and with the pedal not connected that they are the
+  last ones read; (4) the read writes nothing and keeps changes that are being made in the panel; (5) no other
+  part of the app shows a value from the global settings that can change on the pedal, so nothing else needed the
+  same (a backup's file records the firmware version, which was read when connecting).
+- **SB-027 · 2026-12-11 · Claude** — A footswitch panel. The second run found no control for footswitch assignment
+  (`11 4D`), which the library has had as a verified live write. What the research established on a pedal
+  (specification sections 6, 7 and 8.7): the live sound holds two sets of modules, one per footswitch, left then
+  right; a module in a set is switched by that footswitch in stomp mode; `11 4D` adds one module to a set or
+  removes it, changing exactly that and nothing else, and the pedal shows it at once; an assignment made on the
+  pedal is reported (`12 4D`). So: (1) below the preset values the editor shows **Footswitches**: for the left and
+  the right footswitch the nine modules as buttons, pressed where the pedal holds the assignment; (2) a click sends
+  one `11 4D` and reads the live sound back, so the buttons show what the pedal holds, not what was clicked; (3) it
+  is a **live write**, part of the preset's unsaved changes like a module switch: no question, stored only by a
+  save, and listed in the review of unsaved changes; (4) `12 4D` reports are followed without sending anything.
+  **Not built, because it is not verified:** (a) *a module on both footswitches at once* was never tried on a
+  pedal; the editor does not offer it (the button says to remove the module from the other footswitch first) and
+  still shows and lets remove such an assignment if a preset has one; (b) *the footswitch mode*: the pedal sends
+  nothing when its footswitches change between preset mode and stomp mode, no read shows the mode, and the control
+  change that would switch it was never sent to a pedal, so the editor neither shows nor switches it and the panel
+  says so; (c) how many modules a footswitch can hold is not known beyond two; the editor sets no limit of its own
+  and relies on the read-back. From the editor all of this is tested against the simulated pedal only.
