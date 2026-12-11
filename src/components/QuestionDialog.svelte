@@ -1,12 +1,17 @@
 <script lang="ts">
-  // The questions the editor asks before it goes on (store.svelte.ts, `ask`). Saving, renaming and writing
-  // settings overwrite what is stored on the pedal: each dialog says what, and nothing is sent before its yes.
-  import { NAME_LENGTH, isValidName } from '../lib/protocol/index.js';
+  // The questions the editor asks before it goes on (store.svelte.ts, `ask`). Saving, renaming, copying and writing
+  // settings overwrite what is stored on the pedal, and deleting the loop erases a recording: each dialog says
+  // what, and nothing is sent before its yes.
+  import { NAME_LENGTH, USER_PRESET_COUNT, isValidName, presetLabel } from '../lib/protocol/index.js';
   import type { Question } from '../lib/store.svelte';
   import Dialog from './Dialog.svelte';
   import DiffTable from './DiffTable.svelte';
 
-  let { question }: { question: Question } = $props();
+  let { question, onbackup }: { question: Question; /** "Back up first": leave the question and open the backups. */ onbackup?: () => void } = $props();
+  /** Copy: the user preset chosen as destination, as the select's value; '' while none is chosen. */
+  let destination = $state('');
+  const chosen = $derived(destination === '' ? null : Number(destination));
+  const userPresets = Array.from({ length: USER_PRESET_COUNT }, (_, i) => i);
   // svelte-ignore state_referenced_locally
   let name = $state(question.kind === 'save' || question.kind === 'rename' ? question.name.trim() : '');
   const valid = $derived(isValidName(name));
@@ -78,6 +83,57 @@
       </button>
     </div>
   </Dialog>
+{:else if question.kind === 'copy'}
+  <Dialog title="Copy {question.label} to…" onclose={cancel}>
+    <form onsubmit={(e) => { e.preventDefault(); if (chosen !== null && question.kind === 'copy') question.answer({ destination: chosen }); }}>
+      <p>
+        Copies preset <strong>{question.label} {question.name}</strong> as it is stored on the pedal, with its name, onto
+        a user preset.
+        {#if question.unsaved}The unsaved changes you hear now are not part of the copy: save {question.label} first to copy them too.{/if}
+      </p>
+      <section>
+        <label for="q-destination">Copy onto</label>
+        <select id="q-destination" bind:value={destination}>
+          <option value="" disabled>Choose a user preset</option>
+          {#each userPresets as i (i)}
+            {#if i !== question.source}<option value={String(i)}>{presetLabel(i)} {question.names[i] ?? ''}</option>{/if}
+          {/each}
+        </select>
+      </section>
+      {#if chosen !== null}
+        <p class="warning" data-testid="copy-warning">
+          <strong>This overwrites preset {presetLabel(chosen)} {question.names[chosen] ?? ''} on the pedal</strong> with
+          {question.label} {question.name}. What is stored in {presetLabel(chosen)} now is replaced, sound and name, and
+          cannot be brought back from here. Back up the pedal first if you may want it again.
+          {#if chosen === question.current}{presetLabel(chosen)} is the current preset: the pedal keeps playing the sound it has until you select {presetLabel(chosen)} again.{/if}
+        </p>
+      {:else}
+        <p class="warning">
+          <strong>The preset you choose is overwritten on the pedal</strong>, sound and name, and cannot be brought back
+          from here. Back up the pedal first if you may want it again.
+        </p>
+      {/if}
+      <div class="actions">
+        {#if onbackup}<button type="button" class="btn" onclick={onbackup}>Back up first</button>{/if}
+        <button type="button" class="btn" onclick={cancel}>Cancel</button>
+        <button type="submit" class="btn primary" disabled={chosen === null}>
+          {chosen === null ? 'Copy' : `Copy ${question.label} onto ${presetLabel(chosen)}`}
+        </button>
+      </div>
+    </form>
+  </Dialog>
+{:else if question.kind === 'deleteLoop'}
+  <Dialog title="Delete the loop" onclose={cancel}>
+    <p class="warning">
+      <strong>This erases the loop recorded in the pedal's looper.</strong> It cannot be brought back. Presets and
+      settings are not touched.
+    </p>
+    <p class="muted">The editor cannot see whether the looper holds a loop: the pedal's looper screen shows it.</p>
+    <div class="actions">
+      <button class="btn" onclick={cancel}>Cancel</button>
+      <button class="btn primary" onclick={() => question.kind === 'deleteLoop' && question.answer(true)}>Delete the loop</button>
+    </div>
+  </Dialog>
 {:else}
   <Dialog title="Unsaved changes" onclose={cancel}>
     <p>
@@ -104,6 +160,10 @@
     display: block;
     font-weight: 600;
     margin-bottom: 4px;
+  }
+  select {
+    font-size: 1.05rem;
+    max-width: 100%;
   }
   input {
     width: 14rem;

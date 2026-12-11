@@ -7,17 +7,18 @@
 //   permission; after that the editor connects by itself when the page opens or the pedal is plugged in (SB-015),
 //   at most once per plugging-in, and still with the four reads only.
 // - After that the editor follows what the pedal reports and sends only what a user action asks for.
-// - What overwrites stored data (save, rename, global settings) goes through `ask` first: a dialog that names
+// - What overwrites stored data (save, rename, copy, global settings) goes through `ask` first: a dialog that names
 //   what will be overwritten. Only its yes leads to a call with the confirm flag, and those calls are in this file
-//   only (store.test.ts checks both).
+//   only (store.test.ts checks both). Deleting the looper's loop is asked about in the same way: it is not stored
+//   data, but it cannot be brought back (SB-018).
 // - Everything is sent by the protocol library's client, behind its send guard. This file never builds bytes.
 import {
-  ClientStoppedError, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, NOTE_DIVISIONS, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
+  ClientStoppedError, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, NOTE_DIVISIONS, indexCatalog, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
   SETTING_BY_KEY, TEMPO_MAX, TEMPO_MIN, USER_PRESET_COUNT, VerifyError, isValidName, presetLabel,
 } from './protocol/index.js';
 import type { SmartBoxClient } from './protocol/index.js';
 import type { Preset, Settings } from './protocol/messages.js';
-import { chooseCatalog, clearUserCatalog, indexOf, paramName, saveUserCatalog, shippedCatalog, snap, type CatalogFile, type CatalogIndex, type CatalogOrigin, type CatalogParam } from './catalog';
+import { chooseCatalog, clearUserCatalog, forLibrary, indexOf, paramName, saveUserCatalog, shippedCatalog, snap, type CatalogFile, type CatalogIndex, type CatalogOrigin, type CatalogParam } from './catalog';
 import { backupFilename, compareBackup, makeBackup, type BackupFile, type CompareRow, type StoredPreset } from './backups';
 import { moveModule } from './chain';
 import { connectSimulated, connectUsb, ConnectError, midiPermission, watchPedal, type ConnectOptions, type Connection, type PedalWatch } from './device';
@@ -46,7 +47,10 @@ export type Question =
   | { kind: 'save'; index: number; label: string; name: string; rows: DiffRow[]; answer: (a: { name: string } | null) => void }
   | { kind: 'rename'; index: number; label: string; name: string; answer: (a: { name: string } | null) => void }
   | { kind: 'settings'; changes: SettingChange[]; answer: (a: true | null) => void }
-  | { kind: 'discard'; index: number; label: string; target: string; answer: (a: true | null) => void };
+  | { kind: 'discard'; index: number; label: string; target: string; answer: (a: true | null) => void }
+  /** Copy the stored preset `source` onto a user preset the dialog lets the user choose. */
+  | { kind: 'copy'; source: number; label: string; name: string; /** the source is the current preset and has unsaved changes, which are not copied */ unsaved: boolean; current: number | null; names: string[]; answer: (a: { destination: number } | null) => void }
+  | { kind: 'deleteLoop'; answer: (a: true | null) => void };
 
 type Answer<K extends Question['kind']> = Parameters<Extract<Question, { kind: K }>['answer']>[0];
 type Ask<K extends Question['kind']> = Omit<Extract<Question, { kind: K }>, 'answer'>;
@@ -62,7 +66,16 @@ export interface Unreported {
   tunerOpen: boolean | null;
   looperOpen: boolean | null;
   drums: { editorOpen: boolean | null; playing: boolean | null; rhythm: number | null; volume: number | null };
+  /** The looper: the last command sent (not the looper's state), the volumes and the placement as last sent. */
+  looper: { lastSent: 'record' | 'play' | 'stop' | 'delete' | null; recordVolume: number | null; playVolume: number | null; placement: 'pre' | 'post' | null };
 }
+
+const nothingSent = (): Unreported => ({
+  tunerOpen: null,
+  looperOpen: null,
+  drums: { editorOpen: null, playing: null, rhythm: null, volume: null },
+  looper: { lastSent: null, recordVolume: null, playVolume: null, placement: null },
+});
 
 const LOG_LIMIT = 400;
 /** How long the MIDI ports stay closed before a reconnect: the one observed silence ended after some seconds without any program on the port. */
@@ -81,11 +94,15 @@ export class Editor {
   /** Index of the current preset, 0-99. */
   current: number | null = $state(null);
   live: Preset | null = $state(null);
-  /** The current preset has unsaved changes; null until the pedal has said so either way. */
+  /**
+   * The current preset has unsaved changes: true, false, or null while that is not known. The pedal says so only
+   * when it changes (`12 45`), not at connect; the editor also knows it after a change of its own, after comparing
+   * with the stored preset, and after a copy onto the current preset (SB-009, SB-020).
+   */
   dirty: boolean | null = $state(null);
   names: string[] = $state([]);
   settings: Settings | null = $state(null);
-  unreported: Unreported = $state({ tunerOpen: null, looperOpen: null, drums: { editorOpen: null, playing: null, rhythm: null, volume: null } });
+  unreported: Unreported = $state(nothingSent());
   /** The module whose panel is open, 0-8. */
   selectedModule = $state(3);
   /** A calm message about the last thing that did not work; '' when there is none. */
@@ -106,7 +123,9 @@ export class Editor {
   /** Messages the simulated pedal refused. A correct editor leaves this at 0. */
   simRefused = $state(0);
 
-  index: CatalogIndex | null = null;
+  index = $state.raw<CatalogIndex | null>(null);
+  /** What the editor itself knows about unsaved changes where the pedal has not said: see `dirty`. */
+  private local: boolean | null = null;
   private conn: Connection | null = null;
   private decoder = new TrafficDecoder();
   private seq = 0;
@@ -300,6 +319,9 @@ export class Editor {
         this.foreign = true;
         this.note('An answer arrived that this editor did not ask for (or no longer waited for). It is ignored. If another program is talking to the pedal, close it.', true);
       }),
+      // the pedal's own word on unsaved changes, and another preset, end what the editor worked out by itself
+      client.on('dirty', () => { this.local = null; }),
+      client.on('presetSelected', () => { this.local = null; }),
       client.on('protocolError', (error: Error) => this.note(`A message from the pedal was not understood and is ignored: ${error.message}`, true)),
       client.on('followError', (error: Error) => {
         if (!this.stopReason && !(error instanceof ClientStoppedError)) this.notice = `Reading the pedal's state again after its report did not work: ${error.message}`;
@@ -311,12 +333,13 @@ export class Editor {
   private sync() {
     const shadow = this.conn?.client.shadow;
     if (!shadow) return;
+    if (shadow.currentPreset !== this.current) this.local = null;
     this.current = shadow.currentPreset;
     this.live = plain(shadow.live);
-    this.dirty = shadow.dirty;
+    this.dirty = this.local === true ? true : shadow.dirty ?? this.local;
     this.names = shadow.names ? shadow.names.slice() : [];
     this.settings = plain(shadow.settings);
-    this.unreported = { tunerOpen: shadow.tunerOpen, looperOpen: shadow.looperOpen, drums: { ...shadow.drums } };
+    this.unreported = { tunerOpen: shadow.tunerOpen, looperOpen: shadow.looperOpen, drums: { ...shadow.drums }, looper: { ...shadow.looper } };
   }
 
   /** Lets go of the connection: nothing waits to be sent any more, and nothing of it is sent later. */
@@ -327,6 +350,7 @@ export class Editor {
     this.jobs.clear();
     this.cancelRead = true;
     this.question?.answer(null);
+    this.local = null;
     this.edits = {};
     this.stopReason = '';
     this.foreign = false;
@@ -345,7 +369,7 @@ export class Editor {
     this.dirty = null;
     this.names = [];
     this.settings = null;
-    this.unreported = { tunerOpen: null, looperOpen: null, drums: { editorOpen: null, playing: null, rhythm: null, volume: null } };
+    this.unreported = nothingSent();
     this.selfTest = null;
     if (conn) {
       await conn.close();
@@ -420,6 +444,24 @@ export class Editor {
     return this.run(what, action);
   }
 
+  /**
+   * An action that changes the live sound. Afterwards the preset has unsaved changes: the pedal says so with
+   * `12 45 01` when the preset was clean, and says nothing when it already had some, so where the pedal has not
+   * spoken the editor now knows by itself (SB-020).
+   */
+  private async edit<T>(what: string, action: (client: SmartBoxClient) => Promise<T>): Promise<T | undefined> {
+    const result = await this.run(what, action);
+    if (result !== undefined) this.changedHere();
+    return result;
+  }
+
+  private changedHere() {
+    const shadow = this.conn?.client.shadow;
+    if (!shadow || shadow.dirty !== null) return; // the pedal has said which it is
+    this.local = true;
+    this.sync();
+  }
+
   private async failed(what: string, e: unknown, client: SmartBoxClient) {
     if (e instanceof ClientStoppedError || e instanceof PedalSilentError || this.stopReason) return; // the banner says it
     if (this.conn?.client !== client) return; // disconnected meanwhile
@@ -487,7 +529,12 @@ export class Editor {
       const ok = await this.ask<'discard'>({ kind: 'discard', index: this.current, label: presetLabel(this.current), target: presetLabel(index) });
       if (!ok) return;
     }
-    await this.run(`Selecting ${presetLabel(index)}`, (client) => client.selectPreset(index));
+    const done = await this.run(`Selecting ${presetLabel(index)}`, (client) => client.selectPreset(index));
+    if (done !== undefined) {
+      // a selected preset is loaded as stored, also when it is the current one again
+      this.local = null;
+      this.sync();
+    }
   }
 
   step(direction: 1 | -1) {
@@ -500,15 +547,24 @@ export class Editor {
     return this.ready && this.current !== null && this.current < USER_PRESET_COUNT;
   }
 
-  /** What differs between the stored preset and the live buffer. Reads the stored preset (a read, nothing else). */
+  /**
+   * What differs between the stored preset and the live buffer. Reads the stored preset (a read, nothing else).
+   * Where the pedal has not said whether the preset has unsaved changes, the comparison settles it.
+   */
   async unsavedChanges(): Promise<DiffRow[] | undefined> {
     const index = this.current;
     if (index === null) return undefined;
-    return this.run('Comparing with the stored preset', async (client) => {
+    const rows = await this.run('Comparing with the stored preset', async (client) => {
       const stored = await client.readStored(index);
       const { live } = await client.readLive();
       return presetDiff(stored.preset, live, this.index);
     });
+    const shadow = this.conn?.client.shadow;
+    if (rows && shadow && shadow.currentPreset === index && shadow.dirty === null) {
+      this.local = rows.length > 0;
+      this.sync();
+    }
+    return rows;
   }
 
   /**
@@ -523,7 +579,10 @@ export class Editor {
     const answer = await this.ask<'save'>({ kind: 'save', index, label: presetLabel(index), name: this.presetName(index), rows });
     if (!answer || !isValidName(answer.name) || this.current !== index) return false;
     const done = await this.run(`Saving ${presetLabel(index)}`, (client) => client.savePreset(index, answer.name, { confirm: true }));
-    return done !== undefined;
+    if (done === undefined) return false;
+    this.local = null; // stored and live are the same now
+    this.sync();
+    return true;
   }
 
   /** Rename the current user preset, after the dialog's yes. */
@@ -536,6 +595,32 @@ export class Editor {
     return done !== undefined;
   }
 
+  /**
+   * Copy a stored preset onto a user preset (SB-019). The dialog names the source, lets the user choose the
+   * destination and warns that it is overwritten; only its yes leads to the write. The pedal copies what is stored,
+   * not unsaved changes, and leaves its live sound alone: when the destination is the current preset, the editor
+   * says so and selects nothing by itself.
+   */
+  async copy(source: number): Promise<boolean> {
+    if (!this.ready || !Number.isInteger(source) || source < 0 || source >= PRESET_COUNT) return false;
+    const label = presetLabel(source);
+    const answer = await this.ask<'copy'>({ kind: 'copy', source, label, name: this.presetName(source), unsaved: source === this.current && this.dirty === true, current: this.current, names: this.names.slice() });
+    if (!answer) return false;
+    const { destination } = answer;
+    if (!Number.isInteger(destination) || destination < 0 || destination >= USER_PRESET_COUNT || destination === source) return false;
+    const target = presetLabel(destination);
+    const done = await this.run(`Copying ${label} onto ${target}`, (client) => client.copyPreset(destination, source, { confirm: true }));
+    if (done === undefined) return false;
+    this.note(`Copied ${label} onto ${target}; the preset names were read again.`);
+    if (done.destinationIsCurrent && done.liveEqualsStored === false) {
+      // what the pedal plays is no longer what is stored under the current preset
+      this.local = true;
+      this.notice = `${label} was copied onto ${target}. ${target} is the current preset, and the pedal still plays the sound it had: a copy changes what is stored, not the live sound. Select ${target} again to hear the copy; that discards the sound playing now.`;
+    }
+    this.sync();
+    return true;
+  }
+
   // ---------------------------------------------------------------------------------------------------------------
   // The live sound
 
@@ -544,12 +629,12 @@ export class Editor {
   }
 
   setModule(module: number, on: boolean) {
-    return this.run(`Switching a module ${on ? 'on' : 'off'}`, (client) => client.setModule(module, on));
+    return this.edit(`Switching a module ${on ? 'on' : 'off'}`, (client) => client.setModule(module, on));
   }
 
   /** The AMP uses Clone (true) or its amp models (false). */
   setAmpClone(useClone: boolean) {
-    return this.run('Switching the AMP mode', (client) => client.setAmpMode(useClone));
+    return this.edit('Switching the AMP mode', (client) => client.setAmpMode(useClone));
   }
 
   /** Effects and parameters can be changed: there is a catalogue that knows their numbers and ranges. */
@@ -558,8 +643,9 @@ export class Editor {
   }
 
   setEffect(module: number, effect: number) {
-    if (!this.index?.effect(module, effect)) return Promise.resolve(undefined);
-    return this.run('Choosing an effect', (client) => client.setEffect(module, effect));
+    // choosing the effect the module already has changes nothing on the pedal: nothing is sent
+    if (!this.index?.effect(module, effect) || this.live?.effects[module] === effect) return Promise.resolve(undefined);
+    return this.edit('Choosing an effect', (client) => client.setEffect(module, effect));
   }
 
   /** The value of a parameter as the slider shows it: the one being dragged, else the pedal's. */
@@ -582,19 +668,19 @@ export class Editor {
     const synced = param.sync != null && this.live?.values[module]?.[param.sync] === 1;
     const send = synced ? Math.min(NOTE_DIVISIONS.length - 1, Math.max(0, Math.round(value))) : snap(param, value);
     return this.stream(`p${module}.${param.id}`, send, final, (v, last) =>
-      this.run(`Setting ${paramName(param)}`, (client) => client.setParameter(module, param.id, v, { readBack: last })));
+      this.edit(`Setting ${paramName(param)}`, (client) => client.setParameter(module, param.id, v, { readBack: last })));
   }
 
   /** Turn the Sync switch that governs `param` on or off; the pedal then puts a note division or the default into it. */
   setSync(module: number, param: CatalogParam, sync: boolean) {
-    return this.run(`Switching Sync ${sync ? 'on' : 'off'}`, (client) => client.setSynced(module, param.id, { sync }));
+    return this.edit(`Switching Sync ${sync ? 'on' : 'off'}`, (client) => client.setSynced(module, param.id, { sync }));
   }
 
   /** Move a module one place in the chain; DRV, AMP, IR and EQ move together. */
   moveModule(module: number, direction: -1 | 1) {
     const order = this.live && moveModule(this.live.chain, module, direction);
     if (!order) return Promise.resolve(undefined);
-    return this.run('Changing the chain order', (client) => client.setChain(order));
+    return this.edit('Changing the chain order', (client) => client.setChain(order));
   }
 
   get volume(): number {
@@ -602,7 +688,7 @@ export class Editor {
   }
 
   setVolume(volume: number, final: boolean) {
-    return this.stream('volume', Math.round(volume), final, (v, last) => this.run('Setting the preset volume', (client) => client.setPresetVolume(v, { readBack: last })));
+    return this.stream('volume', Math.round(volume), final, (v, last) => this.edit('Setting the preset volume', (client) => client.setPresetVolume(v, { readBack: last })));
   }
 
   get tempo(): number {
@@ -611,7 +697,7 @@ export class Editor {
 
   setTempo(bpm: number, final: boolean) {
     const value = Math.min(TEMPO_MAX, Math.max(TEMPO_MIN, Math.round(bpm)));
-    return this.stream('tempo', value, final, (v, last) => this.run('Setting the tempo', (client) => client.setTempo(v, { readBack: last })));
+    return this.stream('tempo', value, final, (v, last) => this.edit('Setting the tempo', (client) => client.setTempo(v, { readBack: last })));
   }
 
   /** One tap; from the second tap on the pedal reports the tempo it worked out. */
@@ -620,7 +706,7 @@ export class Editor {
   }
 
   // ---------------------------------------------------------------------------------------------------------------
-  // Tuner, looper screen and drum machine: control changes. The pedal never reports their state.
+  // Tuner, looper and drum machine: control changes. The pedal never reports their state.
 
   setTuner(open: boolean) {
     return this.run(`${open ? 'Opening' : 'Closing'} the tuner`, (client) => client.setTuner(open));
@@ -648,6 +734,52 @@ export class Editor {
 
   setDrumVolume(volume: number) {
     return this.stream('drumVolume', Math.round(volume), true, (v) => this.run('Setting the drum volume', (client) => client.setDrumVolume(v)));
+  }
+
+  // The looper (SB-018). No read shows it, so the panel shows what was last sent and says so.
+
+  looperRecord() {
+    return this.run('Looper: record', (client) => client.looperRecord());
+  }
+
+  looperPlay() {
+    return this.run('Looper: play', (client) => client.looperPlay());
+  }
+
+  looperStop() {
+    return this.run('Looper: stop', (client) => client.looperStop());
+  }
+
+  /** Delete the loop, after the dialog's yes: the recording cannot be brought back. */
+  async deleteLoop(): Promise<boolean> {
+    if (!this.ready) return false;
+    const ok = await this.ask<'deleteLoop'>({ kind: 'deleteLoop' });
+    if (!ok) return false;
+    const done = await this.run('Looper: delete', async (client) => {
+      await client.looperDelete({ confirm: true });
+      return true;
+    });
+    return done === true;
+  }
+
+  get looperRecordVolume(): number | null {
+    return this.edits.looperRecordVolume ?? this.unreported.looper.recordVolume;
+  }
+
+  setLooperRecordVolume(volume: number) {
+    return this.stream('looperRecordVolume', Math.round(volume), true, (v) => this.run('Setting the looper’s record volume', (client) => client.setLooperRecordVolume(v)));
+  }
+
+  get looperPlayVolume(): number | null {
+    return this.edits.looperPlayVolume ?? this.unreported.looper.playVolume;
+  }
+
+  setLooperPlayVolume(volume: number) {
+    return this.stream('looperPlayVolume', Math.round(volume), true, (v) => this.run('Setting the looper’s play volume', (client) => client.setLooperPlayVolume(v)));
+  }
+
+  setLooperPlacement(placement: 'pre' | 'post') {
+    return this.run(`Putting the looper ${placement === 'pre' ? 'before' : 'after'} the effects`, (client) => client.setLooperPlacement(placement));
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -773,6 +905,7 @@ export class Editor {
       await check('Preset volume, set and put back', () => cycle('', volume, volume < 100 ? volume + 1 : volume - 1, (v) => client.setPresetVolume(v), (p) => p.volume));
       await check('Tempo, set and put back', () => cycle('BPM', bpm, bpm < TEMPO_MAX ? bpm + 1 : bpm - 1, (v) => client.setTempo(v), (p) => p.bpm));
     }
+    if (writes) this.changedHere();
     this.sync();
     this.note(`Self-test: ${results.filter((r) => r.status === 'pass').length} passed, ${results.filter((r) => r.status === 'fail').length} failed.`, results.some((r) => r.status === 'fail'));
   }
@@ -780,13 +913,42 @@ export class Editor {
   // ---------------------------------------------------------------------------------------------------------------
   // The catalogue file
 
-  /** Keep a catalogue file in this browser. It is used from the next connection on. Throws when it is not a catalogue. */
-  loadCatalogFile(text: string): CatalogFile {
-    return saveUserCatalog(text);
+  /**
+   * Keep a catalogue file in this browser and use it at once, also for the pedal that is connected (SB-021).
+   * Throws when it is not a catalogue.
+   */
+  async loadCatalogFile(text: string): Promise<CatalogFile> {
+    const file = saveUserCatalog(text);
+    await this.applyCatalog();
+    return file;
   }
 
-  removeCatalogFile() {
+  async removeCatalogFile() {
     clearUserCatalog();
+    await this.applyCatalog();
+  }
+
+  /**
+   * The catalogue to use has changed: choose again, as a connection does, and draw with it. Nothing is sent to a
+   * pedal for this: the live sound already holds the effect numbers and values, and only their names, ranges and
+   * what the library lets through come from the catalogue. The demo's pedal is made from its catalogue, so the
+   * demo starts anew.
+   */
+  private async applyCatalog() {
+    const kind = this.kind;
+    if (!kind || this.status === 'connecting') return; // nothing shown yet: the connection chooses
+    if (kind === 'simulated') return void (await this.connect('simulated'));
+    const conn = this.conn;
+    const { catalog, origin } = await chooseCatalog(kind, this.shipped);
+    if (this.conn !== conn || this.kind !== kind) return;
+    this.catalog = catalog;
+    this.catalogOrigin = origin;
+    this.index = catalog ? indexOf(catalog) : null;
+    this.edits = {};
+    this.jobs.clear();
+    const library = forLibrary(catalog);
+    if (conn) conn.client.catalog = library ? indexCatalog(library) : null;
+    this.note(origin === 'none' ? 'No effect catalogue: effects and parameters are shown as numbers.' : `Effect catalogue: ${this.catalogTitle()}, in use from now on.`);
   }
 }
 

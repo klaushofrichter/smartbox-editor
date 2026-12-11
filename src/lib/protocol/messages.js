@@ -5,12 +5,12 @@
 // cannot return anything the guard refuses. Parsers are strict: a size, tag or value that does not fit the
 // specification throws a ProtocolError instead of being guessed at.
 
-import { hex, hexBytes, u32, f32, readU16, readU32, readF32, isInt } from './bytes.js';
+import { hex, hexBytes, u16, u32, f32, readU16, readU32, readF32, isInt } from './bytes.js';
 import { assertMessageAllowed, PARAMETER_LIMIT, PARAMETER_SLOTS } from './guard.js';
 import {
   PRESET_COUNT, USER_PRESET_COUNT, MODULE_COUNT, CLONE_MODULE, TEMPO_MIN, TEMPO_MAX, VOLUME_MAX, SETTINGS, SETTING_BY_TAG,
   SETTING_BY_KEY, FOOTSWITCH_SLOTS, FOOTSWITCH_TARGETS, EXPRESSION_SLOT, EXPRESSION_TARGETS, NAME_LENGTH, isValidName,
-  isValidChain, CONTROL_CHANGES, CC_MODULE_BASE, CC_STATUS,
+  isValidChain, CONTROL_CHANGES, CC_MODULE_BASE, CC_STATUS, LOOPER_PLACEMENTS,
 } from './constants.js';
 
 /** Something the pedal sent that does not fit the specification. */
@@ -171,6 +171,21 @@ export const build = Object.freeze({
     return finish([0x11, 0x4a, ...u32(index), ...nameBytes(name), 0, 0, 0], options);
   },
   /**
+   * `11 4B`: copy a stored preset onto a user preset, name included. PERSISTENT: the destination is overwritten;
+   * needs `{ confirm: true }`. The pedal answers with the acknowledgement only, although the name directory
+   * changes: read the names again afterwards. The live buffer is not touched (specification section 9).
+   * @param {number} destination 0-49, a user preset
+   * @param {number} source 0-99, another preset
+   * @param {{ confirm: true }} options
+   */
+  copyPreset(destination, source, options) {
+    needConfirm(options, 'copying onto a preset');
+    need(isInt(destination, 0, USER_PRESET_COUNT - 1), `destination ${destination} is not a user preset (0 to ${USER_PRESET_COUNT - 1})`);
+    need(isInt(source, 0, PRESET_COUNT - 1), `source ${source} is not 0 to ${PRESET_COUNT - 1}`);
+    need(destination !== source, 'a preset cannot be copied onto itself');
+    return finish([0x11, 0x4b, ...u16(destination), ...u16(source)], options);
+  },
+  /**
    * `11 4C`: rename a user preset. PERSISTENT; needs `{ confirm: true }`.
    * @param {number} index 0-49
    * @param {string} name
@@ -230,13 +245,35 @@ export const cc = Object.freeze({
   tuner: (on) => controlChange(58, onOff(on)),
   /** CC 59: the looper screen. @param {boolean} on */
   looperScreen: (on) => controlChange(59, onOff(on)),
+  /** CC 60: start recording. Verified on an empty looper; only the value 127 was sent. */
+  looperRecord: () => controlChange(60, 127),
+  /** CC 62: 127 plays (while recording: ends the recording and plays the loop), 0 stops. @param {boolean} playing */
+  looperPlay: (playing) => controlChange(62, onOff(playing)),
+  /**
+   * CC 64: delete the loop. It cannot be brought back, so this needs `{ confirm: true }`, like the send guard.
+   * Verified with the loop stopped; only the value 127 was sent.
+   * @param {{ confirm: true }} options
+   */
+  looperDelete(options) {
+    if (!options || options.confirm !== true) throw new Error('deleting the loop cannot be undone: ask the user, then pass { confirm: true }');
+    return controlChange(64, 127);
+  },
+  /** CC 65. @param {number} volume 0-100 */
+  looperRecordVolume: (volume) => controlChange(65, volume),
+  /** CC 66. @param {number} volume 0-100 */
+  looperPlayVolume: (volume) => controlChange(66, volume),
+  /** CC 67: the looper before the effects ("pre", 127) or after them ("post", 0). @param {'pre' | 'post'} placement */
+  looperPlacement(placement) {
+    need(Object.hasOwn(LOOPER_PLACEMENTS, placement), 'placement must be "pre" or "post"');
+    return controlChange(67, LOOPER_PLACEMENTS[placement]);
+  },
   /** CC 92: the drum machine's editor. @param {boolean} open */
   drumEditor: (open) => controlChange(92, onOff(open)),
   /** CC 93: drums play or stop. @param {boolean} playing */
   drumPlay: (playing) => controlChange(93, onOff(playing)),
-  /** CC 94. @param {number} rhythm 0-9, see DRUM_RHYTHMS */
+  /** CC 94; takes effect with the drum editor open or closed and does not start the drums. @param {number} rhythm 0-9, see DRUM_RHYTHMS */
   drumRhythm: (rhythm) => controlChange(94, rhythm),
-  /** CC 95. @param {number} volume 0-100 */
+  /** CC 95; takes effect with the drum editor open or closed. @param {number} volume 0-100 */
   drumVolume: (volume) => controlChange(95, volume),
 });
 

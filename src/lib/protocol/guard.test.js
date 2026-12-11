@@ -43,7 +43,7 @@ test('no never-send opcode is on the allow-list', () => {
     }
   }
   assert.deepEqual([...allowed].sort(), [
-    '11 11', '11 16', '11 17', '11 42', '11 43', '11 44', '11 47', '11 48', '11 49', '11 4A', '11 4C', '11 4D',
+    '11 11', '11 16', '11 17', '11 42', '11 43', '11 44', '11 47', '11 48', '11 49', '11 4A', '11 4B', '11 4C', '11 4D',
     '12 10', '12 20', '12 24', '12 40', '12 41', '12 43', '12 4F',
   ]);
 });
@@ -96,9 +96,9 @@ test('a frame with count FF is refused whatever it carries, and so is every mult
   assert.deepEqual(sent, []);
 });
 
-test('opcodes that are not on the allow-list are refused: copy, import, IR and Clone uploads, anything unknown', () => {
+test('opcodes that are not on the allow-list are refused: import, IR and Clone uploads, anything unknown', () => {
   for (const text of [
-    '11 4B 01 00 02 00', '11 4F 01 00 00 00 00', '11 21 00', '11 22 00', '11 23 00', '11 25 00', '11 26 00', '11 27 00',
+    '11 4F 01 00 00 00 00', '11 21 00', '11 22 00', '11 23 00', '11 25 00', '11 26 00', '11 27 00',
     '12 3A', '12 3B', '11 30', '11 00', '12 00', '13 00', '14 08 00', '12 1B 01 00 00 00', '10 43', '00 00', 'FF FF',
     '11 12 02 02 00 00 01 00 00 00', '12 42', '12 44', '12 45', '12 47', '12 48', '12 49', '12 4E',
   ]) {
@@ -143,6 +143,7 @@ test('persistent writes pass only with confirm: true, and only in their verified
     build.setExpressionTarget(1, { confirm: true }),
     build.savePreset(7, 'My Sound', { confirm: true }),
     build.renamePreset(7, 'Other', { confirm: true }),
+    build.copyPreset(49, 50, { confirm: true }),
   ];
   for (const message of persistent) {
     assert.equal(classifyMessage(message).risk, 'persistent');
@@ -169,16 +170,23 @@ test('persistent writes pass only with confirm: true, and only in their verified
     '11 11 01 01 00 00 00 00 00 00', '11 11 02 01 00 00 02 00 00 00', // firmware and preset format records
     '11 11 01 02 00 00 01 00 00 00', '11 11 03 04 00 00 01 00 00 00', // tags no source writes
     '11 11 08 04 00 00 01 00 00 00', '11 11 07 02 00 00 01 00 00 00', '11 11 03 02 01 00 01 00 00 00',
+    '11 4B 32 00 00 00', '11 4B 63 00 00 00', // copy onto a factory preset
+    '11 4B 07 00 07 00', // onto itself
+    '11 4B 00 00 64 00', '11 4B 00 01 00 00', '11 4B 00 00 01 01', // a source or destination that does not exist
+    '11 4B 00 00 01', '11 4B 00 00 01 00 00', '11 4B 00 00 00 00 01 00 00 00', // another size, among them 32-bit indexes
     '11 11 03 02 00 00 01', '11 16 01 03', '11 16 06 03', '11 16 00 12', '11 16 00', '11 17 00 01', '11 17 01 08', '11 17 02 01',
   ]) assert.equal(classifyMessage(fromHex(text)).code, 'not-allowed', text);
 });
 
 test('control changes: only the verified numbers and values on channel 1', () => {
   const allowed = [[1, 1], [1, 100], [6, 0], [6, 100], [7, 50], [22, 127], [25, 127], [43, 0], [51, 127], [58, 127], [59, 0],
-    [68, 2], [69, 127], [70, 127], [92, 0], [93, 127], [94, 9], [95, 100]];
+    [68, 2], [69, 127], [70, 127], [92, 0], [93, 127], [94, 9], [95, 100],
+    [60, 127], [62, 127], [62, 0], [64, 127], [65, 0], [65, 100], [66, 0], [66, 100], [67, 0], [67, 127]];
   for (const [number, value] of allowed) assert.equal(classifyControlChange([0xb0, number, value]).allowed, true, `${number} ${value}`);
   const refused = [[1, 0], [1, 101], [6, 101], [7, 101], [22, 0], [25, 64], [43, 1], [51, 64], [58, 1], [68, 3], [70, 0], [92, 64], [94, 10], [95, 101],
-    [0, 0], [29, 0], [29, 127], [60, 127], [61, 0], [62, 127], [64, 127], [65, 50], [66, 50], [67, 0], [71, 127], [72, 127], [120, 0], [121, 0], [123, 0]];
+    [0, 0], [29, 0], [29, 127], [61, 0], [61, 127], [63, 0], [63, 127], [71, 127], [72, 127], [120, 0], [121, 0], [123, 0],
+    // the looper: only the values that were sent to the pedal
+    [60, 0], [60, 1], [60, 126], [62, 1], [62, 64], [62, 126], [64, 0], [64, 1], [64, 126], [65, 101], [65, 127], [66, 101], [66, 127], [67, 1], [67, 64], [67, 126]];
   for (const [number, value] of refused) {
     assert.equal(classifyControlChange([0xb0, number, value]).allowed, false, `${number} ${value}`);
     assert.throws(() => assertWireAllowed([0xb0, number, value]), code('not-allowed'));
@@ -193,12 +201,35 @@ test('control changes: only the verified numbers and values on channel 1', () =>
         if (ok) {
           passed++;
           assert.equal(status, 0xb0);
-          assert.ok([1, 6, 7, 22, 23, 24, 25, 58, 59, 68, 69, 70, 92, 93, 94, 95].includes(number) || (number >= 43 && number <= 51), `cc ${number}`);
+          assert.ok([1, 6, 7, 22, 23, 24, 25, 58, 59, 60, 62, 65, 66, 67, 68, 69, 70, 92, 93, 94, 95].includes(number) || (number >= 43 && number <= 51), `cc ${number}`);
         }
       }
     }
   }
   assert.ok(passed > 0);
+});
+
+test('looper delete (control change 64) erases the loop and passes only with confirm: true', () => {
+  const wire = [0xb0, 64, 127];
+  assert.deepEqual(classifyControlChange(wire), { allowed: true, reason: '', name: 'looper delete', needsConfirm: true });
+  const sent = [];
+  const send = guardedSender((bytes) => sent.push(Array.from(bytes)));
+  for (const options of [undefined, {}, { confirm: false }, { confirm: 1 }, { confirm: 'yes' }]) {
+    assert.throws(() => assertWireAllowed(wire, options), code('needs-confirm'));
+    assert.throws(() => send(wire, options), code('needs-confirm'));
+  }
+  // hidden among control changes that need no confirmation, it holds the whole send back
+  assert.throws(() => send([0xb0, 62, 0, 0xb0, 64, 127]), code('needs-confirm'));
+  assert.deepEqual(sent, []);
+  assert.deepEqual(assertWireAllowed(wire, { confirm: true }).map((item) => [item.kind, item.risk]), [['control-change', 'live']]);
+  send(wire, { confirm: true });
+  assert.deepEqual(sent, [wire]);
+  assert.throws(() => cc.looperDelete(), /confirm: true/);
+  assert.throws(() => cc.looperDelete({ confirm: 1 }), /confirm: true/);
+  // no other control change asks for it
+  for (let number = 0; number < 128; number++) {
+    for (const value of [0, 127]) assert.equal(classifyControlChange([0xb0, number, value]).needsConfirm, number === 64 && value === 127, `cc ${number}`);
+  }
 });
 
 test('wire bytes that are no complete, valid MIDI are refused', () => {
@@ -267,11 +298,11 @@ test('the client and the WebMIDI adapter have no way to send a never-send messag
   assert.deepEqual(sent, []);
 });
 
-test('the library exports no builder for copy, import, IR or Clone uploads, session start, reset or firmware', () => {
+test('the library exports no builder for import, IR or Clone uploads, session start, reset or firmware', () => {
   const names = [...Object.keys(library), ...Object.keys(build), ...Object.keys(cc), ...Object.getOwnPropertyNames(SmartBoxClient.prototype)];
-  for (const name of names) assert.doesNotMatch(name.replace(/preset/gi, ''), /copy|import|upload|firmware|reset|reboot|session|clear|update/i, name);
+  for (const name of names) assert.doesNotMatch(name.replace(/preset/gi, ''), /import|upload|firmware|reset|reboot|session|clear|update/i, name);
   assert.deepEqual(Object.keys(build).sort(), [
-    'assignFootswitch', 'readCloneNames', 'readCurrentPreset', 'readIrNames', 'readLive', 'readNames', 'readSettings', 'readStored',
+    'assignFootswitch', 'copyPreset', 'readCloneNames', 'readCurrentPreset', 'readIrNames', 'readLive', 'readNames', 'readSettings', 'readStored',
     'renamePreset', 'savePreset', 'selectPreset', 'setAmpMode', 'setChain', 'setEffect', 'setExpressionTarget', 'setFootswitchTarget',
     'setModule', 'setParameter', 'setPresetVolume', 'setSetting', 'setTempo',
   ]);
@@ -287,7 +318,7 @@ test('the simulated pedal records a never-send message that reaches it, answers 
   assert.deepEqual(delivered, []);
   assert.equal(JSON.stringify([pedal.presets, pedal.live, [...pedal.settings]]), before);
   // and it tells them apart from what is merely unknown
-  pedal.send(rawWire(1, 0, [0x11, 0x4b, 1, 0, 2, 0]));
+  pedal.send(rawWire(1, 0, [0x11, 0x4f, 1, 0, 0, 0, 0]));
   assert.equal(pedal.dangerous.length, NEVER.length + 1);
   assert.equal(pedal.rejected.at(-1).reason, 'unknown');
 });

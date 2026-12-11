@@ -90,12 +90,17 @@ test('persistent write builders need confirm: true and build the verified frames
   assert.equal(h(build.setExpressionTarget(1, ok)), '11 17 01 01');
   assert.equal(h(build.savePreset(49, 'Test 1', ok)), '11 4A 31 00 00 00 54 65 73 74 20 31 00 00 00 00 00 00 00');
   assert.equal(h(build.renamePreset(49, 'ABCDEFGHIJ', ok)), '11 4C 31 00 00 00 41 42 43 44 45 46 47 48 49 4A');
+  // copy: destination, then source, 16 bits each; the two frames sent to the pedal (specification section 9)
+  assert.equal(h(build.copyPreset(49, 50, ok)), '11 4B 31 00 32 00');
+  assert.equal(h(build.copyPreset(49, 99, ok)), '11 4B 31 00 63 00');
+  assert.equal(h(build.copyPreset(0, 1, ok)), '11 4B 00 00 01 00');
   for (const options of [undefined, {}, { confirm: false }, { confirm: 'yes' }, { confirm: 1 }, null]) {
     assert.throws(() => build.setSetting('brightness', 1, options), /confirm: true/);
     assert.throws(() => build.setFootswitchTarget(0, 3, options), /confirm: true/);
     assert.throws(() => build.setExpressionTarget(1, options), /confirm: true/);
     assert.throws(() => build.savePreset(49, 'Test 1', options), /confirm: true/);
     assert.throws(() => build.renamePreset(49, 'Test 1', options), /confirm: true/);
+    assert.throws(() => build.copyPreset(49, 50, options), /confirm: true/);
   }
 });
 
@@ -112,6 +117,8 @@ test('persistent write builders refuse what was not verified', () => {
     () => build.savePreset(0, '', ok), () => build.savePreset(0, 'elevenchars', ok), () => build.savePreset(0, ' lead', ok),
     () => build.savePreset(0, 'a?b', ok), () => build.savePreset(0, 'a"b', ok), () => build.savePreset(0, 'a$b', ok), () => build.savePreset(0, 'a^b', ok),
     () => build.savePreset(0, 'a`b', ok), () => build.savePreset(0, 'a|b', ok), () => build.savePreset(0, 'café', ok), () => build.savePreset(0, 'tab\t', ok),
+    () => build.copyPreset(50, 0, ok), () => build.copyPreset(99, 0, ok), () => build.copyPreset(-1, 0, ok), () => build.copyPreset(0, 100, ok),
+    () => build.copyPreset(0, -1, ok), () => build.copyPreset(7, 7, ok), () => build.copyPreset(0.5, 1, ok), () => build.copyPreset('1', 2, ok), () => build.copyPreset(1, '2', ok),
     () => build.renamePreset(0, 42, ok), () => build.renamePreset(0, '\u{1F3B8}', ok),
   ];
   for (const attempt of refused) assert.throws(attempt, RangeError, attempt.toString());
@@ -147,9 +154,20 @@ test('control change builders', () => {
   assert.equal(h(cc.drumPlay(true)), 'B0 5D 7F');
   assert.equal(h(cc.drumRhythm(7)), 'B0 5E 07');
   assert.equal(h(cc.drumVolume(36)), 'B0 5F 24');
+  // the looper, as sent to the pedal on 11 December
+  assert.equal(h(cc.looperRecord()), 'B0 3C 7F');
+  assert.equal(h(cc.looperPlay(true)), 'B0 3E 7F');
+  assert.equal(h(cc.looperPlay(false)), 'B0 3E 00');
+  assert.equal(h(cc.looperDelete({ confirm: true })), 'B0 40 7F');
+  assert.equal(h(cc.looperRecordVolume(80)), 'B0 41 50');
+  assert.equal(h(cc.looperPlayVolume(96)), 'B0 42 60');
+  assert.equal(h(cc.looperPlacement('pre')), 'B0 43 7F');
+  assert.equal(h(cc.looperPlacement('post')), 'B0 43 00');
   const refused = [
     () => cc.selectPreset(100), () => cc.selectPreset(-1), () => cc.masterVolume(101), () => cc.presetVolume(-1), () => cc.module(9, true),
     () => cc.module(0, 1), () => cc.tempo(39), () => cc.tempo(261), () => cc.tuner(127), () => cc.drumRhythm(10), () => cc.drumVolume(101), () => cc.drumVolume(1.5),
+    () => cc.looperPlay(127), () => cc.looperPlay(0), () => cc.looperRecordVolume(101), () => cc.looperRecordVolume(-1), () => cc.looperPlayVolume(101),
+    () => cc.looperPlayVolume(50.5), () => cc.looperPlacement(127), () => cc.looperPlacement('Pre'), () => cc.looperPlacement('toString'), () => cc.looperPlacement(undefined),
   ];
   for (const attempt of refused) assert.throws(attempt, RangeError, attempt.toString());
 });

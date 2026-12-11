@@ -12,8 +12,8 @@
 //
 // An acknowledgement only says the frame arrived (section 4), so the write methods read back what they changed.
 // The pedal reports edits made on it by hand; the client turns them into events and keeps `shadow` current.
-// What the pedal never reports (drum state, tuner and looper screen, master volume set by control change) is
-// kept in `shadow` as the last value this client sent, or null while unknown.
+// What the pedal never reports (drum state, tuner and looper screen, the looper, master volume set by control
+// change) is kept in `shadow` as the last value this client sent, or null while unknown.
 
 import { hexBytes, sameBytes } from './bytes.js';
 import { decodeFrame, Assembler, MidiSplitter, FramingError } from './framing.js';
@@ -22,6 +22,7 @@ import { build, cc, parsePedalMessage, ProtocolError } from './messages.js';
 import { indexCatalog } from './catalog.js';
 import {
   CLONE_MODULE, SETTING_BY_KEY, SETTING_BY_TAG, FOOTSWITCH_SLOTS, JACK, SYNC_ON_DIVISION, NOTE_DIVISIONS, MODULES,
+  presetLabel,
 } from './constants.js';
 
 /** The pedal answered nothing; the client has stopped sending (rule 4). */
@@ -117,6 +118,9 @@ const samePreset = (a, b) => {
  *   last values sent by control change (never reported, in no read)
  * @property {boolean | null} tunerOpen last value sent by control change 58
  * @property {boolean | null} looperOpen last value sent by control change 59
+ * @property {{ lastSent: 'record' | 'play' | 'stop' | 'delete' | null, recordVolume: number | null, playVolume: number | null, placement: 'pre' | 'post' | null }} looper
+ *   what this client last sent to the looper (control changes 60-67). Never reported and in no read: `lastSent`
+ *   is the last command, not the looper's state, which also depends on what is done on the pedal
  */
 
 export class SmartBoxClient {
@@ -160,6 +164,7 @@ export class SmartBoxClient {
       drums: { editorOpen: null, playing: null, rhythm: null, volume: null },
       tunerOpen: null,
       looperOpen: null,
+      looper: { lastSent: null, recordVolume: null, playVolume: null, placement: null },
     };
   }
 
@@ -542,10 +547,10 @@ export class SmartBoxClient {
     });
   }
 
-  /** @param {Uint8Array | Uint8Array[]} messages three-byte control changes */
-  async _controlChange(messages, pause = this.timeouts.controlChange) {
+  /** @param {Uint8Array | Uint8Array[]} messages three-byte control changes @param {number} [pause] @param {{ confirm?: boolean }} [options] */
+  async _controlChange(messages, pause = this.timeouts.controlChange, options = {}) {
     for (const bytes of Array.isArray(messages) ? messages : [messages]) {
-      this._send(bytes);
+      this._send(bytes, { confirm: options.confirm === true });
       this.stats.sent++;
     }
     if (pause > 0) await this._delay(pause);
@@ -1008,6 +1013,62 @@ export class SmartBoxClient {
     });
   }
 
+  /**
+   * Copy a stored preset onto a user preset, name included (`11 4B`). PERSISTENT: the destination is overwritten.
+   *
+   * The pedal answers with the acknowledgement only (about 100 ms later): no `12 1B 02`, although the name
+   * directory changes (specification section 9). So the client reads for itself: the stored destination and the
+   * stored source, which must be equal, and the name directory, which `shadow.names` then holds.
+   *
+   * The live buffer and the current preset are not touched by a copy (section 9, verified with a destination
+   * that was not the current preset). When the destination is the current preset, the result says so
+   * (`destinationIsCurrent`), and the client assumes nothing about the live buffer: it reads it (`12 43`,
+   * `12 41`, `12 43`) and gives it back as `live`, with `liveEqualsStored` saying whether the pedal now plays
+   * what was copied. It does not select the preset; that is the application's choice, and it drops unsaved
+   * changes. `shadow.dirty` is left as it was.
+   * @param {number} destination 0-49, a user preset
+   * @param {number} source 0-99, another preset
+   * @param {{ confirm: true }} options
+   * @returns {Promise<{ destination: number, source: number, name: string, names: string[], destinationIsCurrent: boolean, live: import('./messages.js').Preset | null, liveEqualsStored: boolean | null }>}
+   */
+  copyPreset(destination, source, options) {
+    let message;
+    try {
+      message = build.copyPreset(destination, source, options);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this._run(async () => {
+      await this._write(message, { confirm: true });
+      await this._delay(this.timeouts.storeSettle);
+      const from = await this._readStored(source);
+      const to = await this._readStored(destination);
+      if (to.name !== from.name || !samePreset(to.preset, from.preset)) {
+        throw new VerifyError(`${presetLabel(source)} was copied onto ${presetLabel(destination)}, but the stored preset read afterwards differs from the source`);
+      }
+      const names = await this._readNames();
+      if (names[destination] !== from.name) throw new VerifyError(`the name directory reads ${JSON.stringify(names[destination])} for ${presetLabel(destination)} after the copy`);
+      // Which preset is current is read last, so that the answer is as fresh as it can be. Nothing is selected
+      // and nothing about the live buffer is taken for granted: when the destination is current, it is read.
+      let destinationIsCurrent = (await this._readCurrent()) === destination;
+      let live = null;
+      if (destinationIsCurrent) {
+        const read = await this._readLiveChecked();
+        destinationIsCurrent = read.index === destination;
+        if (destinationIsCurrent) live = read.live;
+      }
+      return {
+        destination,
+        source,
+        name: from.name,
+        names: names.slice(),
+        destinationIsCurrent,
+        live,
+        liveEqualsStored: live ? samePreset(live, to.preset) : null,
+      };
+    });
+  }
+
   // -------------------------------------------------------------------------------------------------------------
   // Control changes (plain MIDI, channel 1). The pedal does not acknowledge them. Those that change the preset, a
   // module or a preset value make it send the same reports as a change by hand, which the client follows.
@@ -1071,9 +1132,9 @@ export class SmartBoxClient {
     return this._run(() => this._controlChange(bytes, 0));
   }
 
-  _shadowControl(bytes, apply) {
+  _shadowControl(bytes, apply, options = {}) {
     return this._run(async () => {
-      await this._controlChange(bytes);
+      await this._controlChange(bytes, this.timeouts.controlChange, options);
       apply(this.shadow);
       this._emit('shadow', this.shadow);
     });
@@ -1099,13 +1160,66 @@ export class SmartBoxClient {
     return this._shadowControl(cc.drumPlay(playing), (s) => { s.drums.playing = playing; });
   }
 
-  /** CC 94: drum rhythm 0-9 (DRUM_RHYTHMS). Verified with the drum editor open. Kept in `shadow.drums`. @param {number} rhythm */
+  /**
+   * CC 94: drum rhythm 0-9 (DRUM_RHYTHMS). Takes effect with the drum editor open or closed and does not start
+   * the drums (specification section 2). Kept in `shadow.drums`.
+   * @param {number} rhythm
+   */
   setDrumRhythm(rhythm) {
     return this._shadowControl(cc.drumRhythm(rhythm), (s) => { s.drums.rhythm = rhythm; });
   }
 
-  /** CC 95: drum volume 0-100. Verified with the drum editor open. Kept in `shadow.drums`. @param {number} volume */
+  /** CC 95: drum volume 0-100, with the drum editor open or closed. Kept in `shadow.drums`. @param {number} volume */
   setDrumVolume(volume) {
     return this._shadowControl(cc.drumVolume(volume), (s) => { s.drums.volume = volume; });
+  }
+
+  // The looper (control changes 60-67, specification section 2). The pedal reports none of them and no read
+  // shows the looper, so `shadow.looper` holds what this client last sent and nothing more. Each was verified
+  // with the looper screen open (`setLooperScreen(true)`), one value each for record and delete.
+
+  /** CC 60: start recording (verified on an empty looper). */
+  looperRecord() {
+    return this._shadowControl(cc.looperRecord(), (s) => { s.looper.lastSent = 'record'; });
+  }
+
+  /** CC 62 with 127: play; while recording it ends the recording and plays the loop. */
+  looperPlay() {
+    return this._shadowControl(cc.looperPlay(true), (s) => { s.looper.lastSent = 'play'; });
+  }
+
+  /** CC 62 with 0: stop. */
+  looperStop() {
+    return this._shadowControl(cc.looperPlay(false), (s) => { s.looper.lastSent = 'stop'; });
+  }
+
+  /**
+   * CC 64: delete the loop (verified with the loop stopped). The loop cannot be brought back: ask the user first,
+   * then pass `{ confirm: true }`. Without it nothing is sent.
+   * @param {{ confirm: true }} options
+   */
+  looperDelete(options) {
+    let bytes;
+    try {
+      bytes = cc.looperDelete(options);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this._shadowControl(bytes, (s) => { s.looper.lastSent = 'delete'; }, { confirm: true });
+  }
+
+  /** CC 65: the looper's record volume. @param {number} volume 0-100 */
+  setLooperRecordVolume(volume) {
+    return this._shadowControl(cc.looperRecordVolume(volume), (s) => { s.looper.recordVolume = volume; });
+  }
+
+  /** CC 66: the looper's play volume. @param {number} volume 0-100 */
+  setLooperPlayVolume(volume) {
+    return this._shadowControl(cc.looperPlayVolume(volume), (s) => { s.looper.playVolume = volume; });
+  }
+
+  /** CC 67: the looper before the effects ("pre") or after them ("post"). @param {'pre' | 'post'} placement */
+  setLooperPlacement(placement) {
+    return this._shadowControl(cc.looperPlacement(placement), (s) => { s.looper.placement = placement; });
   }
 }

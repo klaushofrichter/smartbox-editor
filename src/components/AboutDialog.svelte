@@ -78,19 +78,22 @@
     if (!file) return;
     catalogMessage = catalogProblem = '';
     try {
-      userCatalog = editor.loadCatalogFile(await file.text());
-      catalogMessage = `${file.name} is kept in this browser (${counts(userCatalog)}). It is used from the next connection on.`;
+      userCatalog = await editor.loadCatalogFile(await file.text());
+      catalogMessage = `${file.name} is kept in this browser (${counts(userCatalog)}) and is in use now${inUse()}.`;
     } catch (err) {
       catalogProblem = `${file.name} was not accepted: ${errorText(err)}`;
     }
   }
 
-  function removeCatalog() {
-    editor.removeCatalogFile();
+  async function removeCatalog() {
+    await editor.removeCatalogFile();
     userCatalog = null;
     catalogProblem = '';
-    catalogMessage = 'The catalogue file was removed from this browser.';
+    catalogMessage = `The catalogue file was removed from this browser${editor.kind ? `; the editor uses ${editor.catalog ? 'the catalogue shipped with the app' : 'no catalogue'} now${inUse()}` : ''}.`;
   }
+
+  /** What a change of the catalogue did to what is on the screen. */
+  const inUse = () => (editor.kind === 'usb' ? ', also for the pedal that is connected: nothing was sent to it' : editor.kind === 'simulated' ? '; the demo was started anew with it' : '');
 </script>
 
 <Dialog title="Smart Box Editor" mustAnswer={!accepted} onclose={onconfirm}>
@@ -121,7 +124,8 @@
     <p>
       Close other programs that use the pedal (two editors at once confuse each other). Open <strong>Backups</strong>
       and choose <strong>Back up the pedal now</strong>. Changes to effects are live on the pedal but not stored; saving a
-      preset, renaming it and writing settings replace what is stored, and the editor asks before each of them.
+      preset, renaming it, copying onto it and writing settings replace what is stored, and the editor asks before each
+      of them.
     </p>
   </section>
 
