@@ -66,3 +66,35 @@ that acts on them.
   `js/prototype-polluting-assignment` in `src/lib/protocol/client.js` (`values[module][parameter] = …`). Both indexes
   are whole numbers by then, because the message builder that runs first refuses anything else; the file is the
   library's copy and is not edited here. To be removed from the list when the library carries an explicit check.
+  *Removed with SB-014:* the library now writes that slot through a check of its own (whole numbers that name an
+  existing slot), and the list of accepted findings is empty again.
+- **SB-014 · 2026-12-11 · Claude** — Answers from the pedal (tests of 10 and 11 December in the research repository,
+  firmware V1.0.5) and what changed with them. The library was changed there and synced; nothing in the copy was
+  edited here.
+  (1) *A Sync switch written with the state it already has* is only acknowledged: no report, and the time or rate it
+  governs keeps its value. The simulated pedal assumed the opposite. The library no longer writes a switch that
+  already has the state asked for.
+  (2) *A parameter number the current effect does not have* is not stored where it was written: the pedal puts the
+  value into the effect's parameter 0. The library now refuses such a write always (its `untestedOnHardware` opt-in
+  for this case is gone) and needs a catalogue for every parameter write; the editor also drops a control that is
+  out of date instead of asking the library. For an effect number outside the catalogue nothing is known about
+  what the pedal does, so the library keeps refusing it unless opted in, and the editor never opts in (SB-004).
+  (3) *A value outside a parameter's range* is clamped by the pedal at both ends, with Sync on or off, and
+  acknowledged. The choice here is to refuse, not to clamp and report: the library sends in-range values only and
+  says so in the error, with no opt-in, and the editor's sliders and lists stay inside the range (a note value is
+  brought into 0–10 before it is sent).
+  (4) *Save needs no settle time*: the pedal's acknowledgement of a save takes about 110 ms and a read 50 ms after
+  it held the new preset. The read-back after save and rename now follows 50 ms after the acknowledgement instead
+  of one second.
+  (5) *Tap tempo*: nothing on the first tap, the tempo from the second, nothing for taps slower than 40 BPM, as the
+  simulated pedal already did. The other assumptions of the simulated pedal that the pedal confirmed are now
+  stated as facts in the library.
+  (6) *Global settings* are verified at both ends of their ranges (brightness 0–10, master volume 0–100, the four
+  levels −20…20 dB), stored as written: the ranges the settings panel offers.
+  (7) *Sending from Chrome works for reads*: 80 of 80 reads answered through the library's WebMIDI adapter and
+  guarded client, one message per frame, as fast as for a native program. Hardware status, in About, the README
+  and `CLAUDE.md`: receiving in Chrome verified; sending from Chrome verified for the four reads of a connection;
+  writes from a browser not yet tried. SB-005 stays as it is: every safeguard there remains until writes from a
+  browser are verified too.
+  (8) The CodeQL finding accepted in SB-013 is fixed at its source in the library and removed from
+  `.github/codeql-accepted.tsv`.

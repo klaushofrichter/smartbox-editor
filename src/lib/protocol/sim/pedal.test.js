@@ -123,13 +123,33 @@ test('selecting the current preset reloads it and drops unsaved changes', async 
 
 test('11 47 sets the new effect to its defaults and leaves the slots it does not use', async () => {
   const { hex, live } = bench();
-  await hex(param(M.FX1, 4, 1)); // preset 0 has "Lift" (parameters 0, 1) in FX1: slot 4 is unused by it
+  await hex(effect(M.FX1, 0x202)); // "Squash": parameters 0, 1 and 4
+  await hex(param(M.FX1, 4, 1));
   await hex(param(M.FX1, 0, 77));
-  assert.deepEqual((await live()).values[M.FX1].slice(0, 5), [77, 1, 0, 0, 1]);
+  assert.deepEqual((await live()).values[M.FX1].slice(0, 5), [77, 50, 0, 0, 1]);
   assert.deepEqual(await hex(effect(M.FX1, 0x203)), [ACK]); // "Wobble": parameters 0, 1 and 3
   const after = await live();
   assert.equal(after.effects[M.FX1], 0x203);
   assert.deepEqual(after.values[M.FX1].slice(0, 5), [35, 2.5, 0, 0, 1]); // defaults in 0, 1, 3; slot 4 keeps its left-over
+});
+
+test('11 48 with a parameter number the effect does not have overwrites parameter 0 (specification 8.3)', async () => {
+  const { hex, live, pedal } = bench();
+  const before = (await live()).values[M.DLY].slice(); // preset 0 has "Echo One" in DLY: parameters 0 to 3
+  assert.deepEqual(before.slice(0, 4), [20, 500, 30, 0]);
+  for (const [number, value] of [[5, 77], [6, 66], [7, 55], [4, 33]]) {
+    assert.deepEqual(await hex(param(M.DLY, number, value)), number === 5 ? [DIRTY, ACK] : [ACK]);
+    assert.deepEqual((await live()).values[M.DLY], [value, ...before.slice(1)], `parameter ${number}`);
+  }
+  await hex(param(M.DLY, 7, 150)); // treated like a write to parameter 0: clamped to its range
+  assert.equal((await live()).values[M.DLY][0], 100);
+  assert.deepEqual(pedal.rejected, []);
+});
+
+test('by hand a parameter the effect does not have cannot be changed: the simulated pedal refuses the test\'s mistake', () => {
+  const { pedal } = bench();
+  assert.throws(() => pedal.hand.setParameter(M.DLY, 5, 1), /has no parameter 5/);
+  assert.equal(pedal.dirty, false);
 });
 
 test('selecting the effect a module already has changes nothing', async () => {
@@ -152,12 +172,21 @@ test('an effect number outside the catalogue is acknowledged, changes nothing an
   assert.equal(pedal.ignored.length, 1);
 });
 
-test('a value above the range is acknowledged and stored as the top of the range', async () => {
+test('a value outside the range is acknowledged and clamped, at both ends, with Sync on or off', async () => {
   const { hex, live } = bench();
   assert.deepEqual(await hex(param(M.NR, 0, 250)), [DIRTY, ACK]);
   assert.equal((await live()).values[M.NR][0], 100);
-  await hex(param(M.NR, 0, -5));
+  assert.deepEqual(await hex(param(M.NR, 0, -5)), [ACK]);
   assert.equal((await live()).values[M.NR][0], 0);
+  for (const [written, read] of [[2000, 1000], [5, 20]]) { // delay time, Sync off
+    await hex(param(M.DLY, 1, written));
+    assert.equal((await live()).values[M.DLY][1], read);
+  }
+  await hex(param(M.DLY, 3, 1));
+  for (const [written, read] of [[-1, 0], [20, 10]]) { // note division, Sync on
+    await hex(param(M.DLY, 1, written));
+    assert.equal((await live()).values[M.DLY][1], read);
+  }
   await hex(param(M.NR, 0, 42.5));
   assert.equal((await live()).values[M.NR][0], 42.5);
 });
@@ -175,6 +204,27 @@ test('a Sync switch: 12 42 05 30 01 00 01 before the acknowledgement, the time b
   assert.deepEqual((await live()).values[M.DLY].slice(0, 4), [20, 500, 30, 0]); // the default, not the 300 from before
   await hex(param(M.DLY, 1, 382));
   assert.equal((await live()).values[M.DLY][1], 382);
+});
+
+test('a Sync switch written with the state it already has: only the acknowledgement, and the governed slot keeps its value', async () => {
+  const { hex, live, pedal } = bench();
+  await hex(param(M.DLY, 3, 1));
+  await hex(param(M.DLY, 1, 7));
+  assert.deepEqual(await hex(param(M.DLY, 3, 1)), [ACK]); // on -> on
+  assert.deepEqual((await live()).values[M.DLY].slice(0, 4), [20, 7, 30, 1]);
+  await hex(param(M.DLY, 3, 0));
+  await hex(param(M.DLY, 1, 300));
+  assert.deepEqual(await hex(param(M.DLY, 3, 0)), [ACK]); // off -> off
+  assert.deepEqual((await live()).values[M.DLY].slice(0, 4), [20, 300, 30, 0]);
+  // on a clean preset (an assumption, see sim/pedal.js): acknowledged, no change mark
+  const clean = bench();
+  assert.deepEqual(await clean.hex(param(M.DLY, 3, 0)), [ACK]);
+  assert.equal(clean.pedal.dirty, false);
+  assert.equal(pedal.dirty, true);
+  // by hand the knob report still comes, without the Sync report
+  const mark = clean.frames.length;
+  clean.pedal.hand.setParameter(M.DLY, 3, 0);
+  assert.deepEqual(await clean.since(mark), ['12 48 07 00 00 00 03 00 00 00 00 00 00 00', DIRTY]);
 });
 
 test('on a clean preset a Sync switch write sends 12 45 01, then the Sync report, then the acknowledgement', async () => {
@@ -321,6 +371,21 @@ test('control changes: volumes, modules, tempo and tap', async () => {
   await clock.advance(360);
   assert.deepEqual(await hex('B0 46 7F'), ['12 42 02 20 04 00 A7 00 00 00']); // 60000 / 360 = 167
   assert.equal(pedal.live.bpm, 167);
+});
+
+test('tap tempo on a clean preset: nothing on the first tap, the tempo and then 12 45 01 on the second, nothing for taps slower than 40', async () => {
+  const { hex, pedal, clock } = bench();
+  const before = pedal.live.bpm;
+  assert.deepEqual(await hex('B0 46 7F'), []);
+  assert.equal(pedal.dirty, false);
+  await clock.advance(370);
+  assert.deepEqual(await hex('B0 46 7F'), ['12 42 02 20 04 00 A2 00 00 00', DIRTY]); // 60000 / 370 = 162
+  assert.equal(pedal.live.bpm, 162);
+  const slow = bench();
+  assert.deepEqual(await slow.hex('B0 46 7F'), []);
+  await slow.clock.advance(2400);
+  assert.deepEqual(await slow.hex('B0 46 7F'), []); // 25 BPM: no report and no change
+  assert.deepEqual([slow.pedal.live.bpm, slow.pedal.dirty], [before, false]);
 });
 
 test('control changes: tuner, looper and drums change state silently', async () => {

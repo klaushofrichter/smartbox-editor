@@ -166,6 +166,52 @@ describe('live edits', () => {
     expect(pedal.received.length).toBe(before);
   });
 
+  test('a parameter the current effect does not have is never sent: not by the editor, not by the library', async () => {
+    await editor.setEffect(7, DEMO_CATALOG.modules[7].effects[1].id); // parameters 0 to 4
+    const wobble = param(7, 'Wobble'); // number 4
+    await editor.setEffect(7, DEMO_CATALOG.modules[7].effects[0].id); // parameters 0 to 3: no number 4
+    const mix = pedal.live.values[7][0];
+    const before = pedal.received.length;
+    // a control that is out of date: the editor drops it without a message
+    await editor.setParameter(7, wobble, 55, true);
+    expect(pedal.received.length).toBe(before);
+    expect(editor.notice).toBe('');
+    // the library refuses it too, also with the opt-in it once had; only reads may have gone out
+    await editor.run_for_test('No such parameter', (client) => client.setParameter(7, wobble.id, 55, { untestedOnHardware: true } as never));
+    expect(editor.notice).toMatch(/has no parameter 4/);
+    expect(pedal.received.slice(before).every((r) => r.bytes[0] === 0x12)).toBe(true);
+    expect(pedal.live.values[7][0]).toBe(mix); // the pedal would have put the value into parameter 0
+  });
+
+  test('a note value outside 0 to 10 is brought into the range before it is sent', async () => {
+    const time = param(7, 'Time');
+    await editor.setSync(7, time, true);
+    await editor.setParameter(7, time, 99, true);
+    expect(pedal.live.values[7][time.id]).toBe(10);
+    await editor.setParameter(7, time, -3, true);
+    expect(pedal.live.values[7][time.id]).toBe(0);
+    await editor.setParameter(7, time, Number.NaN, true);
+    expect(pedal.live.values[7][time.id]).toBe(0);
+    expect(editor.notice).toBe('');
+  });
+
+  test('switching Sync to the state it already has writes nothing and keeps the value', async () => {
+    const time = param(7, 'Time');
+    await editor.setSync(7, time, true);
+    await editor.setParameter(7, time, 7, true);
+    const before = messages().filter((op) => op === '11 48').length;
+    await editor.setSync(7, time, true);
+    expect(messages().filter((op) => op === '11 48').length).toBe(before);
+    expect(editor.live!.values[7][time.id]).toBe(7);
+    expect(editor.notice).toBe('');
+  });
+
+  test('a save is read back without a settle second', async () => {
+    const { DEFAULT_TIMEOUTS } = await import('./protocol/client.js');
+    expect(DEFAULT_TIMEOUTS.storeSettle).toBe(50);
+    expect(DEFAULT_TIMEOUTS.ack).toBeGreaterThanOrEqual(1000); // the acknowledgement of a save takes about 110 ms
+  });
+
   test('tuner, looper and drums are kept as sent', async () => {
     expect(editor.unreported.tunerOpen).toBeNull();
     await editor.setTuner(true);
