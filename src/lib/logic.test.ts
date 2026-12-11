@@ -280,6 +280,7 @@ describe('small things the pages show', () => {
     expect(note('Reading the settings again after a change by hand')).toMatch(/focus back: that is tested only against the simulated pedal/);
     expect(note('Looper: record, play, stop, delete, volumes, Pre/Post')).toMatch(/Changing Pre\/Post empties the looper/);
     expect(note('Drum rhythm and volume')).toMatch(/These ten are all the pedal has on firmware V1\.0\.5/);
+    expect(HARDWARE_SUMMARY).toMatch(/Firmware V1\.0\.6 was not run on a pedal; its firmware file holds the same factory presets, effects and names as V1\.0\.5\.$/);
     expect(HARDWARE_STATUS.map((r) => r.note).join(' ')).not.toMatch(/more rhythms/);
     expect(note('Following the pedal')).toMatch(/parameter knob turned by hand/);
     expect(note('Following the pedal')).not.toMatch(/has not been tried/);

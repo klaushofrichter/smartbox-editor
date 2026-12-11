@@ -493,7 +493,8 @@ that acts on them.
 - **SB-039 · 2026-12-11 · Claude** — The ten metronome types are all there is. On a pedal (11 December 2026,
   firmware V1.0.5) the Drum Type list was stepped through by hand: it holds exactly ten entries and starts again
   after the last, in the order of control change 94, values 0 to 9. Value 10, sent once by a native program, was
-  ignored. The "100 drum rhythms" of the vendor's product page are not on this firmware. The panel and the README
+  ignored. The hardware session found the same ten, and no others, in the firmware files of V1.0.5 and V1.0.6. The
+  "100 drum rhythms" of the vendor's product page are not on this firmware. The panel and the README
   no longer say that more rhythms are not yet supported; they say that these ten are all the pedal has on
   firmware V1.0.5, and the entry under "Not yet" is gone. Nothing changes in what is sent. Also seen: the pedal's
   Drum Type display redraws neither when a type arrives nor when the drum editor is opened again, only when DRUM
@@ -536,3 +537,6 @@ that acts on them.
   module on both footswitches is still not offered (SB-027).
   (3) The restore dialog and the Backups panel no longer say "tried only against a simulated pedal": single
   presets are verified, larger runs are not, and they say that.
+  (4) Firmware V1.0.6, as the hardware session read its firmware file, differs from V1.0.5 in one timing constant
+  only: factory presets, effect table and names are identical. The status says that V1.0.6 has the same presets
+  and effects, and that the editor was not run on it.

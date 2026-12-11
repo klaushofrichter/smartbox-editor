@@ -20,7 +20,8 @@ made-up presets and the Smart Box's effects).
 effect and parameter names are those of their owners and are used only to describe what the app works with. You use it at your own
 risk, without any warranty: see the [terms of use](TERMS.md).
 
-**Hardware status.** The messages the editor uses were verified on a Smart Box (firmware V1.0.5) by a native
+**Hardware status.** The messages the editor uses were verified on a Smart Box (firmware V1.0.5; V1.0.6 has the
+same presets and effects, and was not run) by a native
 program. On 11 December 2026 the editor itself (versions 2026.12.10.2 to 2026.12.11.4, in Chrome on a Mac) was run
 on a pedal several times: connecting, also by itself when the page opens, following the pedal (a footswitch, preset
 changes, a knob turned by hand), the self-test's reads, selecting presets, preset volume, modules, an effect and a
