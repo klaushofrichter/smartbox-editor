@@ -28,9 +28,13 @@ test('the editor with every kind of control', async ({ page, isMobile }) => {
   await openDemo(page, isMobile);
   await expectAccessible(page); // AMP: sliders, the two sides
   await page.locator('.chain .mod', { hasText: 'DLY' }).click();
-  await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Twin Echo' });
+  await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Ping Pong' });
   await page.locator('.panel').getByRole('switch', { name: 'Sync' }).click();
   await expect(page.locator('.panel')).toContainText('Sync is on');
+  await expectAccessible(page); // switches, a note value
+  await page.locator('.chain .mod', { hasText: 'FX1' }).click();
+  await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Touch Wah' });
+  await expect(page.locator('.panel').getByRole('combobox', { name: 'Mode' })).toBeVisible();
   await page.getByRole('button', { name: 'Activity log and self-test' }).click();
   await page.getByRole('button', { name: 'Self-test: reads', exact: true }).click();
   await expect(page.getByRole('list', { name: 'Self-test results' }).getByRole('listitem')).toHaveCount(6);
@@ -49,6 +53,15 @@ for (const [button, title] of [
     await expectAccessible(page);
   });
 }
+
+test('the About panel with the catalogue\'s sources and the licence text open', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
+  await page.getByRole('button', { name: 'About, hardware status and terms of use' }).click();
+  const about = page.getByRole('dialog', { name: 'Smart Box Editor' });
+  await about.getByText("SonicMaster's copyright notice and licence").click();
+  await expect(about).toContainText('Permission is hereby granted, free of charge');
+  await expectAccessible(page);
+});
 
 test('backups, with a comparison', async ({ page, isMobile }) => {
   await openDemo(page, isMobile);
@@ -92,7 +105,7 @@ test('the terms of use', async ({ page }) => {
 test('the keyboard alone: open the demo, change a preset and a value, save with the dialog', async ({ page, isMobile }) => {
   await returning(page);
   await page.goto('./');
-  const start = page.getByRole('button', { name: isMobile ? 'Show the demo' : 'Try without a pedal' }).first();
+  const start = page.getByRole('button', { name: isMobile ? 'Show the demo' : 'Try the demo' }).first();
   await start.focus();
   await page.keyboard.press('Enter');
   await expect(currentPreset(page)).toContainText('P01');

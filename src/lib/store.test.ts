@@ -40,6 +40,7 @@ const param = (module: number, name: string) => {
 beforeEach(async () => {
   editor = new Editor();
   editor.timeouts = FAST;
+  editor.shipped = async () => null; // these tests use the invented catalogue; store.connect.test.ts has the shipped one
   expect(await editor.connect('simulated')).toBe(true);
   pedal = editor.simulatedPedal!;
 });
@@ -448,6 +449,7 @@ describe('when the connection misbehaves', () => {
     await editor.disconnect();
     const fresh = new Editor();
     fresh.timeouts = FAST;
+    fresh.shipped = async () => null;
     fresh.onConnection = (connection) => connection.pedal!.faults.goSilent();
     expect(await fresh.connect('simulated')).toBe(false);
     expect(fresh.status).toBe('stopped');

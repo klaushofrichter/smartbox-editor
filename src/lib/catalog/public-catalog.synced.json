@@ -1,0 +1,15 @@
+{
+  "note": "Copied by scripts/sync-catalog.mjs. Do not edit public-catalog.json here: change the catalogue where it is built, then sync again.",
+  "source": "tools/public-catalog/qme20-public.json of the Smart Box research repository (private)",
+  "commit": "74ff84b0ca3b553d83b73d608d3f5712ec68414a",
+  "committed": "2026-12-11T06:19:14-06:00",
+  "fileCommit": "74ff84b0ca3b553d83b73d608d3f5712ec68414a",
+  "sha256": "e77e50525c1f411acaa62fbf8815f3d2c91dab2b377b2ab85aca5bdc5feddfbe",
+  "counts": {
+    "modules": 10,
+    "effects": 159,
+    "parameters": 637,
+    "parametersWithoutName": 0,
+    "syncedParameters": 60
+  }
+}

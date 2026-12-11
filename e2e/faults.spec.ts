@@ -69,7 +69,7 @@ test('a pedal that never answers: connecting ends with the calm banner, after on
   await withPedal(page);
   await page.goto('./');
   await page.evaluate(() => window.__pedal!.sim.faults.goSilent());
-  await page.getByRole('main').getByRole('button', { name: 'Connect pedal' }).click();
+  await page.getByRole('main').getByRole('button', { name: 'Connect device' }).click();
   await expect(page.getByRole('alert')).toContainText('The pedal has stopped answering', { timeout: 15_000 });
   await expect(page.getByRole('alert')).toContainText('no complete answer to 12 43, asked twice');
   await page.waitForTimeout(1500);

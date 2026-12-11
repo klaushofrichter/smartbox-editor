@@ -21,6 +21,8 @@ export const HARDWARE_STATUS: StatusRow[] = [
   { what: 'The editor’s screens and dialogs', status: 'simulator', note: 'Preset list, modules, chain, save and rename, settings, backups: browser tests against the simulated pedal, which answers as the protocol specification describes the hardware.' },
   { what: 'Global settings over their full range', status: 'pedal', note: 'A native program wrote both ends of each range to a pedal and read them back: brightness 0 and 10, master volume 0 and 100, the input, record and monitor levels −20 and 20 dB. The editor offers those ranges and nothing beyond them.' },
   { what: 'Values outside a range, parameters an effect does not have', status: 'pedal', note: 'Tried on a pedal by a native program: it clamps a value outside the range, and it writes a parameter number the current effect does not have into the effect’s first parameter. The editor sends neither: the protocol library refuses both.' },
+  { what: 'Connecting by itself, unplugging and plugging in again', status: 'simulator', note: 'With the page allowed to use MIDI, the editor connects when it opens or the pedal is plugged in, with the same four reads. That the browser reports a real pedal coming and going as the tests assume has not been tried on a pedal.' },
+  { what: 'The effect catalogue', status: 'pedal', note: 'Each effect of the shipped catalogue was selected on a pedal by a native program; the defaults were read from it and both ends of the ranges were stored as written (one default, the noise gate’s, could not be measured). Changing effects and parameters from a browser is a write: see above.' },
   { what: 'Other firmware versions, Windows, Linux, Edge', status: 'unknown', note: 'Not tried.' },
 ];
 
