@@ -1,6 +1,6 @@
 // The page without a pedal, in every browser: the first visit, the note where WebMIDI is missing, the demo with the
 // simulated pedal inside the editor, the terms, and the phone's notice.
-import { ACCEPTED_KEY, TERMS_VERSION, currentPreset, expect, moduleButton, openDemo, presetButton, returning, test } from './helpers';
+import { ACCEPTED_KEY, SHIPPED, TERMS_VERSION, currentPreset, expect, moduleButton, openDemo, presetButton, returning, shippedModule, test } from './helpers';
 
 test('the first visit explains what this is and asks for the terms', async ({ page, isMobile }) => {
   await page.goto('./');
@@ -38,16 +38,19 @@ test('without WebMIDI the page says so and offers the demo', async ({ page, brow
   }
   await expect(page.getByTestId('unsupported')).toContainText('This browser cannot connect to the pedal');
   await expect(page.getByTestId('unsupported')).toContainText('Chrome or Edge on a computer');
-  await expect(page.getByRole('button', { name: 'Connect pedal' })).toHaveCount(0);
-  await page.getByRole('main').getByRole('button', { name: 'Try without a pedal' }).click();
+  await expect(page.getByRole('button', { name: 'Connect device' })).toHaveCount(0);
+  await page.getByRole('main').getByRole('button', { name: 'Try the demo' }).click();
   await expect(currentPreset(page)).toContainText('P01 Warm Glass');
   await expect(page).toHaveURL(/\?demo=1$/);
 });
 
-test('the demo: presets, modules, sliders and the chain on a simulated pedal', async ({ page, isMobile }) => {
+test('the demo: presets, modules, sliders and the chain on a simulated pedal, with the shipped catalogue', async ({ page, isMobile }) => {
   await openDemo(page, isMobile);
-  await expect(page.locator('.demo-note')).toContainText('Nothing is sent to a real pedal');
+  await expect(page.locator('.demo-note')).toHaveText('Demo: a simulated pedal with made-up presets. Nothing is sent to a real pedal.');
   await expect(page.locator('.presets li')).toHaveCount(100);
+  // the effects are those of the catalogue shipped with the app
+  await expect(moduleButton(page, 'AMP')).toContainText(shippedModule('AMP').effects[0].name);
+  await expect(moduleButton(page, 'RVB')).toContainText(shippedModule('RVB').effects[0].name);
 
   await presetButton(page, 'P03').click();
   await expect(currentPreset(page)).toContainText('P03 Blue Glass');
@@ -64,18 +67,37 @@ test('the demo: presets, modules, sliders and the chain on a simulated pedal', a
   await dly.click();
   await expect(dly).toBeChecked({ checked: !was });
   await expect(currentPreset(page)).toContainText('*');
-  await panel.getByLabel('Effect').selectOption({ label: 'Twin Echo' });
-  await expect(moduleButton(page, 'DLY')).toContainText('Twin Echo');
+  const delay = shippedModule('DLY');
+  // every delay of the catalogue is offered, in the catalogue's order
+  await expect(panel.getByLabel('Effect').locator('option')).toHaveText(delay.effects.map((e) => e.name));
+  const echo = delay.effects.find((e) => e.name === 'Ping Pong')!;
+  await panel.getByLabel('Effect').selectOption({ label: echo.name });
+  await expect(moduleButton(page, 'DLY')).toContainText(echo.name);
+  const mixDefault = echo.params.find((p) => p.name === 'Mix')!.default;
   const mix = panel.getByRole('slider', { name: 'Mix' });
-  await expect(mix).toHaveValue('25');
+  await expect(mix).toHaveValue(String(mixDefault));
   await panel.getByRole('button', { name: 'Increase Mix' }).click();
-  await expect(mix).toHaveValue('26');
+  await expect(mix).toHaveValue(String(mixDefault + 1));
   await mix.focus();
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
-  await expect(mix).toHaveValue('24');
-  await panel.getByLabel('Mode').selectOption({ label: 'C' });
-  await expect(panel.getByLabel('Mode')).toHaveValue('2');
+  await expect(mix).toHaveValue(String(mixDefault - 1));
+  // a value with its unit; with Sync on it is one of the catalogue's note values
+  const time = echo.params.find((p) => p.sync != null)!;
+  await expect(panel.locator('output', { hasText: `${time.default} ${time.unit}` })).toBeVisible();
+  await panel.getByRole('switch', { name: 'Sync' }).click();
+  const note = panel.getByRole('combobox', { name: time.name });
+  await expect(note.locator('option')).toHaveText(SHIPPED.noteDivisions.values);
+  await note.selectOption({ label: '1/8D' });
+  await expect(note).toHaveValue(String(SHIPPED.noteDivisions.values.indexOf('1/8D')));
+
+  // a choice
+  await moduleButton(page, 'FX1').click();
+  const wah = shippedModule('FX1').effects.find((e) => e.params.some((p) => p.kind === 'enum'))!;
+  const mode = wah.params.find((p) => p.kind === 'enum')!;
+  await panel.getByLabel('Effect').selectOption({ label: wah.name });
+  await panel.getByRole('combobox', { name: mode.name }).selectOption({ label: mode.options![1] });
+  await expect(panel.getByRole('combobox', { name: mode.name })).toHaveValue(String(mode.min + 1));
 
   // the chain: NR one place towards the output
   await page.getByRole('button', { name: 'Move NR towards the output' }).click();
@@ -86,6 +108,30 @@ test('the demo: presets, modules, sliders and the chain on a simulated pedal', a
   await page.getByRole('button', { name: 'Leave the demo' }).click();
   await expect(page.getByRole('heading', { name: 'Connect the Smart Box' })).toBeVisible();
   await expect(page).not.toHaveURL(/demo/);
+});
+
+test('the demo: every effect of the shipped catalogue can be chosen and shows its parameters', async ({ page, isMobile }) => {
+  test.setTimeout(120_000);
+  await openDemo(page, isMobile);
+  const panel = page.locator('.panel');
+  let effects = 0;
+  for (const module of SHIPPED.modules.filter((m) => m.name !== 'Clone')) {
+    await moduleButton(page, module.name).click();
+    await expect(panel.getByRole('heading', { name: module.name })).toBeVisible();
+    for (const effect of module.effects) {
+      await panel.getByLabel('Effect').selectOption(String(effect.id));
+      await expect(panel.locator('.rows > *')).toHaveCount(effect.params.length);
+      effects++;
+    }
+    // the last effect of the module, control by control: a name, and the catalogue's default
+    const last = module.effects.at(-1)!;
+    await expect(moduleButton(page, module.name)).toContainText(last.name);
+    for (const p of last.params.filter((q) => q.kind === 'range')) {
+      await expect(panel.locator(`#m${module.id}-p${p.id}`)).toHaveValue(String(p.default));
+    }
+  }
+  expect(effects).toBe(SHIPPED.counts.effects - shippedModule('Clone').effects.length);
+  await expect(page.getByTestId('notice')).toHaveCount(0);
 });
 
 test('the demo: saving asks first and shows what changed', async ({ page, isMobile }) => {
@@ -112,8 +158,18 @@ test('about: version, hardware status, catalogue and thanks', async ({ page, isM
   await expect(about.getByRole('row', { name: /Writing from the browser/ })).toContainText('Simulator only');
   await expect(about.getByRole('row', { name: /Reading from the browser/ })).toContainText('Verified on a pedal');
   await expect(about.getByRole('row', { name: /Receiving in the browser/ })).toContainText('Verified on a pedal');
-  await expect(about).toContainText('No catalogue for a real pedal is loaded');
-  await expect(about.getByRole('link', { name: 'SonicMaster' })).toHaveAttribute('href', 'https://github.com/Skyggedans/SonicMaster');
+  // the shipped catalogue, with where it comes from and the licence its source asks for
+  await expect(about).toContainText(`This app ships a catalogue of the Smart Box's effects (${SHIPPED.counts.effects} effects, ${SHIPPED.counts.parameters} parameters)`);
+  const sources = about.getByTestId('catalog-attribution');
+  await expect(sources.getByRole('link', { name: 'SonicMaster' })).toHaveAttribute('href', 'https://github.com/Skyggedans/SonicMaster');
+  await expect(sources).toContainText(`MIT licence, ${SHIPPED.sources.sonicmaster.copyright}`);
+  await expect(sources).toContainText('Measured on a pedal by this project');
+  await expect(sources).toContainText('the parameter defaults, three effect numbers, two delay effects, the ranges the pedal accepts');
+  await sources.getByText("SonicMaster's copyright notice and licence").click();
+  await expect(sources.locator('pre')).toContainText(SHIPPED.sources.sonicmaster.copyright);
+  await expect(sources.locator('pre')).toContainText('Permission is hereby granted, free of charge');
+  await expect(sources.locator('pre')).toContainText('THE SOFTWARE IS PROVIDED "AS IS"');
+  await expect(about.getByRole('link', { name: 'SonicMaster' }).last()).toHaveAttribute('href', 'https://github.com/Skyggedans/SonicMaster');
   await page.keyboard.press('Escape');
   await expect(about).toBeHidden();
   // the focus is back on the button that opened the panel

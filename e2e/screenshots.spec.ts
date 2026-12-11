@@ -1,4 +1,4 @@
-// The README's screenshots, from the demo and the simulated pedal (made-up presets and effects):
+// The README's screenshots, from the demo and the simulated pedal (made-up presets; in the demo, the effects of the shipped catalogue):
 //   npm run screenshots
 // They are written to docs/screenshots/ at twice the size of the 1440 × 900 window. SCREENSHOT_COPY_DIR names a
 // folder that gets a copy of each.
@@ -38,8 +38,8 @@ for (const scheme of ['dark', 'light'] as const) {
     await openDemo(page, false);
     await presetButton(page, 'P12').click();
     await moduleButton(page, 'DLY').click();
-    await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Twin Echo' });
-    await page.locator('.panel').getByRole('slider', { name: 'Feedback' }).fill('62');
+    await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Ping Pong' });
+    await page.locator('.panel').getByRole('slider', { name: 'F.Back' }).fill('62');
     await page.getByRole('button', { name: 'Move FX2 towards the input' }).click();
     await expect(currentPreset(page)).toContainText('*');
     await page.mouse.move(700, 880);
@@ -55,7 +55,7 @@ test('save', async ({ page }) => {
   await page.locator('.panel').getByRole('switch', { name: 'Sync' }).click();
   await page.locator('.panel').getByRole('combobox', { name: 'Time' }).selectOption({ label: '1/8D' });
   await moduleButton(page, 'RVB').click();
-  await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Cave' });
+  await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Hall' });
   await page.getByRole('button', { name: 'Save preset' }).click();
   const dialog = page.getByRole('dialog', { name: 'Save P12' });
   await dialog.getByLabel('Name on the pedal').fill('Evening');

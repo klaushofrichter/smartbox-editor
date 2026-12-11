@@ -13,11 +13,11 @@ pedal by USB, open the page in Chrome or Edge, and edit presets, effects, the si
 and keep backups. Nothing to install, and nothing leaves your computer.
 
 **Open it: <https://klaushofrichter.github.io/smartbox-editor/>** — or
-[try it without a pedal](https://klaushofrichter.github.io/smartbox-editor/?demo=1) (a simulated pedal with made-up
-presets and effects).
+[try the demo](https://klaushofrichter.github.io/smartbox-editor/?demo=1) without a pedal (a simulated pedal with
+made-up presets and the Smart Box's effects).
 
-**Unofficial.** Not affiliated with or endorsed by SONICAKE, and it contains no vendor software or data. Product and
-model names are those of their owners and are used only to describe what the app works with. You use it at your own
+**Unofficial.** Not affiliated with or endorsed by SONICAKE, and it contains no vendor software. Product, model,
+effect and parameter names are those of their owners and are used only to describe what the app works with. You use it at your own
 risk, without any warranty: see the [terms of use](TERMS.md).
 
 **Hardware status.** The messages the editor uses were verified on a Smart Box (firmware V1.0.5) by a native
@@ -31,8 +31,9 @@ simulated pedal. The About panel shows the current status in detail.
 
 1. Connect the pedal to a computer by USB and switch it on. Close other programs that use it: two editors on one
    pedal confuse each other.
-2. Open the page in Chrome or Edge and choose **Connect pedal**; allow "MIDI devices" when the browser asks.
-   Connecting reads the current preset, the settings and the preset names, and changes nothing.
+2. Open the page in Chrome or Edge and choose **Connect device**; allow "MIDI devices" when the browser asks.
+   Connecting reads the current preset, the settings and the preset names, and changes nothing. From then on the
+   page connects by itself.
 3. Before you change anything, open **Backups** and choose **Back up the pedal now**.
 4. Edit. Changes to effects are live on the pedal but not stored. **Save** stores the current sound in the current
    user preset; the editor shows what changed and asks first.
@@ -58,17 +59,18 @@ Bluetooth.
 
 ### Effect names and ranges: the catalogue
 
-Which effects a module offers, and the range of each parameter, come from a catalogue. The pedal's own catalogue is
-its maker's data and is **not** in this repository.
+Which effects a module offers, and the name and range of each parameter, come from a catalogue that ships with the
+app (`src/lib/catalog/public-catalog.json`; the numbers of effects and parameters are in the About panel).
 
-- The demo uses an **invented** catalogue (`src/lib/catalog/demo-catalog.json`): made-up effects, numbers and ranges.
-  It is never used with a real pedal.
-- A publishable catalogue, built from MIT-licensed [SonicMaster](https://github.com/Skyggedans/SonicMaster) data and
-  corrections verified on a pedal, is being prepared. When it is added as `src/lib/catalog/public-catalog.json` the
-  app uses it for real pedals and shows its attribution in About; nothing else has to change.
-- Until then, and for people who made their own: **About → Load a catalogue file…** keeps a catalogue file in your
-  browser. The format is described at the top of [`src/lib/catalog.ts`](src/lib/catalog.ts).
-- Without a catalogue a real pedal is shown with effect numbers and raw values; effects and parameters cannot be
+- Effect names, parameter names, ranges, steps, kinds and Sync links are from
+  [SonicMaster](https://github.com/Skyggedans/SonicMaster) (MIT licence, Copyright (c) 2026 Andrii Klaptsov).
+- Measured on a pedal by this project (firmware V1.0.5): the parameter defaults, three effect numbers, two delay
+  effects, the ranges the pedal accepts, the order of the delay menu and the note values of Sync.
+- The names of 21 parameters that SonicMaster does not list are the pedal's own names for them.
+- The demo uses the same catalogue, with made-up presets.
+- **About → Load a catalogue file…** keeps a catalogue file of your own in your browser; it is then used instead
+  of the shipped one. The format is described at the top of [`src/lib/catalog.ts`](src/lib/catalog.ts).
+- Should no catalogue load, a pedal is shown with effect numbers and raw values; effects and parameters cannot be
   changed then, while switches, chain, volume, tempo, presets, settings and backups work.
 
 ## Browser support
@@ -87,10 +89,18 @@ its maker's data and is **not** in this repository.
   [terms of use](https://klaushofrichter.github.io/smartbox-editor/terms.html) ([TERMS.md](TERMS.md)). Once accepted
   (remembered in the browser, until the terms change) the ⓘ button shows it any time, with version, hardware status,
   catalogue and thanks.
-- The editor never connects by itself and never sends a factory reset or a firmware update: the protocol library
-  cannot build those messages. Saving, renaming and settings ask first, every time.
+- The first **Connect device** asks the browser for permission to use MIDI devices; the page connects by itself
+  afterwards: when it is opened, and when the pedal is plugged in while it is open. Connecting only reads. Once the
+  terms are accepted, the ⓘ panel also opens at the start of a browser session in which no pedal is connected.
+- When the pedal is unplugged, a warning says so; the presets shown are then those of the last connection, and
+  nothing can be changed. When the pedal is back the editor connects again after a few seconds and reads everything
+  anew; nothing that was waiting to be sent is sent then. **Disconnect** keeps the editor disconnected until you
+  choose Connect device again.
+- The demo never touches a pedal.
+- The editor never sends a factory reset or a firmware update: the protocol library cannot build those messages.
+  Saving, renaming and settings ask first, every time.
 - If the pedal stops answering, the editor stops sending and says so; **Reconnect** leaves the MIDI port alone for a
-  few seconds and connects again.
+  few seconds and connects again. The editor does not do that by itself.
 - The activity log (☰) shows every message in both directions, decoded, and can be saved as a text file: useful
   when something does not work as expected.
 
@@ -102,7 +112,7 @@ npm run dev           # http://localhost:5173/smartbox-editor/ (add ?demo=1 for 
 npm test              # unit tests, and the protocol library's own tests
 npm run check         # type check
 npm run build && npm run preview   # the site as GitHub Pages serves it, under /smartbox-editor/
-npm run e2e           # browser tests on the built app: Chromium against a simulated pedal; Pixel, iPhone, Firefox without one
+npm run e2e           # browser tests on the built app: Chromium against a simulated pedal; Pixel, iPhone, Firefox with the demo
 npm run lighthouse    # Lighthouse on the built app
 npm run screenshots   # renders docs/screenshots/
 npm run test:links    # the addresses the app links to still answer (daily in CI, with a check of the published site)
@@ -130,7 +140,18 @@ node scripts/sync-protocol.mjs ../smartbox   # copies <checkout>/lib and records
 node scripts/sync-protocol.mjs --check       # the copy is still what was synced (part of npm test)
 ```
 
-Do not edit the files here; change the library, then sync. Nothing else of the research repository is copied.
+Do not edit the files here; change the library, then sync.
+
+### The catalogue
+
+`src/lib/catalog/public-catalog.json` is a copy too, of the public catalogue built in the same research repository:
+
+```sh
+node scripts/sync-catalog.mjs ../smartbox    # copies the one file and records the commit, a hash and the counts
+node scripts/sync-catalog.mjs --check        # the copy is still what was synced (part of npm test)
+```
+
+Nothing else of the research repository is copied.
 
 ## License and attributions
 
@@ -138,7 +159,12 @@ The source code is under the [MIT license](LICENSE). Using the app is subject to
 
 - The protocol library builds on what the open-source editor [SonicMaster](https://github.com/Skyggedans/SonicMaster)
   (MIT license) published about the pedal's messages: the framing, the ranges of the global settings, and the names
-  of the footswitch and expression targets (`src/lib/protocol/constants.js` says where each comes from). The catalogue to come will
-  be built from SonicMaster's data as well, and will carry its own attribution.
+  of the footswitch and expression targets (`src/lib/protocol/constants.js` says where each comes from).
+- The shipped effect catalogue takes its effect names, parameter names, ranges, steps, kinds and Sync links from
+  SonicMaster's data files. SonicMaster is Copyright (c) 2026 Andrii Klaptsov and under the MIT licence; its
+  copyright notice and licence text are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and in the app's About
+  panel. Defaults, three effect numbers, two delay effects, the accepted ranges, the delay menu's order and the
+  note values were measured on a pedal by this project.
 - Other public sources the library's README names were read for the protocol; none of their text or data is here.
-- No SONICAKE software, firmware, presets, images or manual text are part of this repository.
+- No SONICAKE software, firmware, presets, preset names, images or manual text are part of this repository. Effect
+  and parameter names are used as facts about the pedal ([docs/decisions.md](docs/decisions.md), SB-016).

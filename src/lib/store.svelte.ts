@@ -1,9 +1,11 @@
 // The editor's state: one connection to a pedal (real or simulated), what the pedal last said about itself, and
 // the actions of the user interface.
 //
-// Safety model (docs/decisions.md, SB-005):
+// Safety model (docs/decisions.md, SB-005, SB-015):
 // - Connecting does four reads and nothing else: which preset is current, the live buffer, the global settings and
-//   the preset names (`readAll`). The editor never connects on its own; a click on Connect starts it.
+//   the preset names (`readAll`). The first connection needs a click on Connect, where the browser asks for
+//   permission; after that the editor connects by itself when the page opens or the pedal is plugged in (SB-015),
+//   at most once per plugging-in, and still with the four reads only.
 // - After that the editor follows what the pedal reports and sends only what a user action asks for.
 // - What overwrites stored data (save, rename, global settings) goes through `ask` first: a dialog that names
 //   what will be overwritten. Only its yes leads to a call with the confirm flag, and those calls are in this file
@@ -15,17 +17,18 @@ import {
 } from './protocol/index.js';
 import type { SmartBoxClient } from './protocol/index.js';
 import type { Preset, Settings } from './protocol/messages.js';
-import { chooseCatalog, clearUserCatalog, indexOf, saveUserCatalog, snap, type CatalogFile, type CatalogIndex, type CatalogOrigin, type CatalogParam } from './catalog';
+import { chooseCatalog, clearUserCatalog, indexOf, paramName, saveUserCatalog, shippedCatalog, snap, type CatalogFile, type CatalogIndex, type CatalogOrigin, type CatalogParam } from './catalog';
 import { backupFilename, compareBackup, makeBackup, type BackupFile, type CompareRow, type StoredPreset } from './backups';
 import { moveModule } from './chain';
-import { connectSimulated, connectUsb, ConnectError, type Connection } from './device';
+import { connectSimulated, connectUsb, ConnectError, midiPermission, watchPedal, type ConnectOptions, type Connection, type PedalWatch } from './device';
 import { presetDiff, type DiffRow } from './diff';
 import { errorText } from './files';
 import { TrafficDecoder, type LogEntry } from './log';
 
 export const APP_VERSION: string = import.meta.env?.VITE_APP_VERSION ?? 'development build';
 
-export type Status = 'idle' | 'connecting' | 'ready' | 'stopped';
+/** 'unplugged': the pedal went away; what was read from it is still shown and nothing can be changed. */
+export type Status = 'idle' | 'connecting' | 'ready' | 'stopped' | 'unplugged';
 
 /** One staged change of the global settings, as the confirmation dialog lists it. */
 export interface SettingChange {
@@ -71,6 +74,8 @@ export class Editor {
   status: Status = $state('idle');
   /** Why the editor is connecting slowly, e.g. while the MIDI port rests before a reconnect. */
   connectingNote = $state('');
+  /** The pedal is plugged in again and the editor waits for the port's rest to end before it connects. */
+  returningSoon = $state(false);
   kind: 'usb' | 'simulated' | null = $state(null);
   deviceName = $state('');
   /** Index of the current preset, 0-99. */
@@ -115,6 +120,18 @@ export class Editor {
   onConnection: ((connection: Connection) => void) | undefined;
   /** Test hook: how long the ports rest before a reconnect. */
   portRest = PORT_REST_MS;
+  /** Test hook: the browser's MIDI. */
+  midi = { permission: () => midiPermission(), watch: (onChange: (present: boolean) => void) => watchPedal(onChange), connect: (options: ConnectOptions) => connectUsb(options) };
+  /** Test hook: the catalogue shipped with the app. */
+  shipped: () => Promise<CatalogFile | null> = shippedCatalog;
+  private watch: PedalWatch | null = null;
+  /** The browser allows MIDI and the user has not disconnected: the editor connects by itself when the pedal is there. */
+  private auto = false;
+  /** The pedal that is plugged in now was already connected to, or tried: no further attempt without a click. */
+  private autoSpent = false;
+  private autoTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When the last connection to a pedal ended. */
+  private closedAt = -Infinity;
 
   get ready() {
     return this.status === 'ready';
@@ -154,34 +171,101 @@ export class Editor {
   // Connecting
 
   /**
+   * What the page does when it opens, as ge150pro-editor does with a pedal the browser already knows (SB-015): when
+   * the browser already allows MIDI with System Exclusive for this page, watch for the pedal and connect to it if it
+   * is there. Without that permission nothing is asked for: the Connect button does it, on a click.
+   */
+  async start(): Promise<boolean> {
+    if (this.status !== 'idle') return false;
+    if ((await this.midi.permission()) !== 'granted') return false;
+    this.auto = true;
+    try {
+      this.watch ??= await this.midi.watch(this.onPorts);
+    } catch {
+      return false; // no MIDI after all: the Connect button says why when it is used
+    }
+    if (!this.watch.present() || this.status !== 'idle') return false;
+    return this.connect('usb');
+  }
+
+  /** The pedal's ports appeared or went away while the page is open. */
+  private onPorts = (present: boolean) => {
+    if (present) return this.connectSoon();
+    // gone: a pedal that comes back may be connected to once more
+    this.autoSpent = false;
+    clearTimeout(this.autoTimer);
+    this.returningSoon = false;
+  };
+
+  /**
+   * The pedal was plugged in: connect to it by itself, once. Not before the ports have rested since the last
+   * connection ended (SB-007), and not again for the same plugging-in: when this attempt fails, the next one needs a
+   * click, or the pedal unplugged and plugged in again. So it cannot loop.
+   */
+  private connectSoon() {
+    if (!this.auto || this.autoSpent || (this.status !== 'idle' && this.status !== 'unplugged')) return;
+    this.autoSpent = true;
+    const wait = Math.max(0, this.closedAt + this.portRest - Date.now());
+    this.returningSoon = wait > 0;
+    clearTimeout(this.autoTimer);
+    this.autoTimer = setTimeout(() => {
+      this.returningSoon = false;
+      if (this.auto && this.watch?.present() && (this.status === 'idle' || this.status === 'unplugged')) void this.connect('usb');
+    }, wait);
+  }
+
+  /**
    * Connect to the pedal over USB (WebMIDI) or to the simulated pedal, then read the four things the editor shows:
-   * current preset, live buffer, settings, names. Nothing else is sent.
+   * current preset, live buffer, settings, names. Nothing else is sent, whoever started it: a click, the page
+   * opening, or the pedal being plugged in.
    */
   async connect(kind: 'usb' | 'simulated'): Promise<boolean> {
     if (this.status === 'connecting') return false;
+    clearTimeout(this.autoTimer);
+    this.returningSoon = false;
+    // one attempt per plugging-in, whoever made it (a click while no pedal is there uses none up)
+    if (kind === 'usb' && this.watch?.present() !== false) this.autoSpent = true;
     await this.disconnect();
     this.status = 'connecting';
+    this.kind = kind; // the page shows at once what it is connecting to (the demo's marks), while the catalogue loads
     this.notice = '';
-    const { catalog, origin } = chooseCatalog(kind);
+    const { catalog, origin } = await chooseCatalog(kind, this.shipped);
     this.catalog = catalog;
     this.catalogOrigin = origin;
     this.index = catalog ? indexOf(catalog) : null;
     this.decoder = new TrafficDecoder();
+    let conn: Connection | undefined;
     try {
-      const options = { catalog, tap: this.traffic, onLost: () => this.lost(), timeouts: this.timeouts };
-      const conn = kind === 'usb' ? await connectUsb(options) : connectSimulated(options);
+      const options = { catalog, tap: this.traffic, onLost: () => conn && this.lost(conn), timeouts: this.timeouts };
+      conn = kind === 'usb' ? await this.midi.connect(options) : connectSimulated(options);
       this.conn = conn;
       this.kind = conn.kind;
       this.deviceName = conn.name;
       this.attach(conn.client);
+      if (conn.watch) {
+        // the browser allows MIDI now: from here on the page follows the pedal being unplugged and plugged in
+        this.auto = true;
+        this.watch ??= conn.watch(this.onPorts);
+      }
       this.note(`Connected to ${conn.name}. ${origin === 'none' ? 'No effect catalogue: effects and parameters are shown as numbers.' : `Effect catalogue: ${this.catalogTitle()}.`}`);
       conn.pedal?.open();
       this.onConnection?.(conn);
       await conn.client.readAll();
+      if (this.conn !== conn) throw new Error('the pedal was unplugged');
       this.sync();
       this.status = 'ready';
       return true;
     } catch (e) {
+      if (conn && this.conn !== conn) {
+        // unplugged while connecting: nothing was shown yet
+        this.status = 'idle';
+        this.kind = null;
+        this.deviceName = '';
+        this.notice = 'The pedal was unplugged or switched off while the editor was connecting.';
+        this.note(this.notice, true);
+        if (this.watch?.present()) this.connectSoon();
+        return false;
+      }
       if (this.stopReason) return false; // the pedal went silent: the banner says so and offers Reconnect
       this.notice = e instanceof ConnectError ? e.message : `Connecting did not work: ${errorText(e)}`;
       this.note(this.notice, true);
@@ -194,6 +278,7 @@ export class Editor {
 
   catalogTitle(): string {
     if (!this.catalog) return 'none';
+    if (this.catalogOrigin === 'public') return 'the one shipped with the app';
     return this.catalog.title ?? this.catalog.model ?? 'unnamed';
   }
 
@@ -234,13 +319,24 @@ export class Editor {
     this.unreported = { tunerOpen: shadow.tunerOpen, looperOpen: shadow.looperOpen, drums: { ...shadow.drums } };
   }
 
-  async disconnect() {
+  /** Lets go of the connection: nothing waits to be sent any more, and nothing of it is sent later. */
+  private detach(): Connection | null {
     const conn = this.conn;
     this.conn = null;
     for (const off of this.unsubscribe.splice(0)) off();
     this.jobs.clear();
     this.cancelRead = true;
     this.question?.answer(null);
+    this.edits = {};
+    this.stopReason = '';
+    this.foreign = false;
+    this.progress = null;
+    if (conn?.kind === 'usb') this.closedAt = Date.now();
+    return conn;
+  }
+
+  async disconnect() {
+    const conn = this.detach();
     this.status = 'idle';
     this.kind = null;
     this.deviceName = '';
@@ -250,10 +346,6 @@ export class Editor {
     this.names = [];
     this.settings = null;
     this.unreported = { tunerOpen: null, looperOpen: null, drums: { editorOpen: null, playing: null, rhythm: null, volume: null } };
-    this.edits = {};
-    this.stopReason = '';
-    this.foreign = false;
-    this.progress = null;
     this.selfTest = null;
     if (conn) {
       await conn.close();
@@ -261,10 +353,26 @@ export class Editor {
     }
   }
 
-  private lost() {
-    void this.disconnect().then(() => {
-      this.notice = 'The pedal was unplugged or switched off. Connect it again to go on.';
-    });
+  /** The Disconnect button: the editor then stays disconnected until Connect is used or the page is opened again. */
+  async disconnectByUser() {
+    this.auto = false;
+    clearTimeout(this.autoTimer);
+    this.returningSoon = false;
+    await this.disconnect();
+  }
+
+  /**
+   * The pedal was unplugged or switched off. As in ge150pro-editor, what was read stays on the screen, marked as
+   * the last connection's, and nothing can be changed. When the pedal comes back the editor connects again
+   * (`connectSoon`) and reads everything anew; nothing that was waiting to be sent is sent then.
+   */
+  private lost(conn: Connection) {
+    if (this.conn !== conn) return;
+    const shown = this.status === 'ready' || this.status === 'stopped';
+    this.detach();
+    void conn.close();
+    this.note('The pedal was unplugged or switched off.', true);
+    if (shown) this.status = 'unplugged'; // while connecting, connect() ends it when its read gives up
   }
 
   /**
@@ -274,6 +382,8 @@ export class Editor {
   async reconnect(): Promise<boolean> {
     const kind = this.kind;
     if (!kind || this.status === 'connecting') return false;
+    clearTimeout(this.autoTimer);
+    this.returningSoon = false;
     await this.disconnect();
     if (kind === 'usb' && this.portRest > 0) {
       this.status = 'connecting';
@@ -467,11 +577,12 @@ export class Editor {
    */
   setParameter(module: number, param: CatalogParam, value: number, final: boolean) {
     const effect = this.live && this.index?.effect(module, this.live.effects[module]);
-    if (!effect?.params.some((p) => p.id === param.id) || !Number.isFinite(value)) return Promise.resolve(undefined);
+    // a parameter the catalogue knows by number only is shown, not changed
+    if (!effect?.params.some((p) => p.id === param.id) || param.name === null || !Number.isFinite(value)) return Promise.resolve(undefined);
     const synced = param.sync != null && this.live?.values[module]?.[param.sync] === 1;
     const send = synced ? Math.min(NOTE_DIVISIONS.length - 1, Math.max(0, Math.round(value))) : snap(param, value);
     return this.stream(`p${module}.${param.id}`, send, final, (v, last) =>
-      this.run(`Setting ${param.name}`, (client) => client.setParameter(module, param.id, v, { readBack: last })));
+      this.run(`Setting ${paramName(param)}`, (client) => client.setParameter(module, param.id, v, { readBack: last })));
   }
 
   /** Turn the Sync switch that governs `param` on or off; the pedal then puts a note division or the default into it. */

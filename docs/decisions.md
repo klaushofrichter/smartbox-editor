@@ -19,16 +19,21 @@ that acts on them.
   MIT-licensed SonicMaster data and hardware-verified corrections) is being prepared in the research repository:
   when it exists as `src/lib/catalog/public-catalog.json` the app uses it and shows its attribution block in About,
   with no other change. Visitors can load a catalogue file of their own, kept in their browser.
+  *Superseded in part by SB-016:* the app now ships that catalogue, with the pedal's effect and parameter names. The
+  rest stands: no vendor images, manual text, preset names of the pedal or research evidence.
 - **SB-004 · 2026-12-11 · Claude** — The invented catalogue is never used with a real pedal, not even when someone
   loads it as their own file: its numbers and ranges describe nothing, and sliders built from them would send values
   nobody verified. A real pedal without a real catalogue is shown with effect numbers and raw values; effects and
   parameters cannot be changed then, everything else works. The library's opt-in for what was never tried on
   hardware (`untestedOnHardware`) is not used anywhere in the app.
+  *Narrowed by SB-016:* with the shipped catalogue a real pedal has a real catalogue, so the read-only rule applies
+  only when no catalogue could be loaded. The invented catalogue is still never used with a real pedal.
 - **SB-005 · 2026-12-11 · Klaus** — Safe by construction, because sending from a browser has not been tried on the
   pedal yet. (1) Everything is sent by the library's client behind its send guard; the app builds no bytes, so
   factory reset, firmware commands and unknown bytes cannot be sent. (2) The editor never connects by itself: the
   Connect button starts it, and connecting does the four verified reads only (current preset, live buffer, settings,
-  names). (3) After that it follows the pedal's reports, and every write is caused by a user action. (4) What
+  names). *The "never connects by itself" part is superseded by SB-015; the Connect button is still what starts the
+  first connection, and connecting still does the four reads only.* (3) After that it follows the pedal's reports, and every write is caused by a user action. (4) What
   overwrites stored data (save, rename, global settings) asks first in a dialog that names what is overwritten, and
   only its yes passes the library's `confirm` flag. (5) Not in the app: copy, import, IR and Clone upload, saving or
   renaming a preset that is not the current one, restoring a backup. (6) About shows a "Hardware status": what is
@@ -38,7 +43,8 @@ that acts on them.
   after one question that lists each setting with its value on the pedal and the new one. The jack type is written
   before the footswitch or expression target that depends on it.
 - **SB-007 · 2026-12-11 · Claude** — When the pedal stops answering, the library's client stops sending; the editor
-  shows a calm banner with Reconnect and never reconnects by itself. Reconnect closes the MIDI ports, leaves them
+  shows a calm banner with Reconnect and never reconnects by itself (unchanged by SB-015: a pedal that is silent but
+  still plugged in is not connected to again without a click). Reconnect closes the MIDI ports, leaves them
   closed for six seconds (the one silence observed on the pedal ended after some seconds without any program on the
   port), then connects again with the four reads. Answers the editor did not ask for (another program on the same
   port) are ignored, logged, and mentioned in a note.
@@ -98,3 +104,67 @@ that acts on them.
   browser are verified too.
   (8) The CodeQL finding accepted in SB-013 is fixed at its source in the library and removed from
   `.github/codeql-accepted.tsv`.
+- **SB-015 · 2026-12-11 · Klaus** — "The connection to the device should be handled like we do for the GE150pro."
+  This supersedes the "never connects by itself" part of SB-005; everything else there stands, and connecting still
+  sends the four verified reads and nothing else, whoever starts it.
+  *What ge150pro-editor does:* when the page opens it asks the browser for the pedal it was allowed before
+  (`navigator.hid.getDevices()`) and connects without a click if it is there; otherwise it shows **Connect device**
+  next to "Try the demo", and the first click opens the browser's device picker. A pedal that is unplugged leaves
+  the last presets on the screen under a warning ("The pedal is not connected. The presets shown are from the last
+  connection and may not match the pedal; nothing can be changed until it is connected again.") with a Connect
+  device button; it does not connect again by itself when the pedal returns. A pedal that cannot be opened is
+  reported as "Could not open … It is probably in use by … another browser tab; close that and connect again."
+  The demo (`?demo`) never touches the pedal, and leaving it loads the page anew. With no pedal at the start of a
+  browser session the About panel opens once.
+  *What this editor does, for WebMIDI:*
+  (1) *Page load.* The page asks `navigator.permissions.query({ name: 'midi', sysex: true })`. Only on "granted" does
+  it ask for MIDI access (no prompt then) and connect if exactly the pedal's port pair is there. On "prompt",
+  "denied", or when the browser cannot say, it asks for nothing and shows the Connect button: the nearest equivalent
+  of "a device the browser already knows", since WebMIDI has no per-device permission and no device picker. The
+  first click on **Connect device** is where the browser asks; the page connects by itself afterwards.
+  (2) *Plugged in while the page is open.* Once MIDI is allowed the page listens to the MIDI access's `statechange`
+  and connects when the pedal's ports appear. This goes beyond ge150pro-editor, which waits for a click after a
+  replug; Klaus asked for it with this decision.
+  (3) *Unplugged.* The same state and wording as ge150pro-editor: what was read stays on the screen under that
+  warning, every control is disabled, and the header offers Connect device. The warning is shown only then; with
+  nothing read yet the start page already says how to connect.
+  (4) *No fast loop.* The editor connects by itself at most once per plugging-in, and not before the ports have
+  rested six seconds since the last connection ended (SB-007's rest, the safer of the two: ge150pro-editor has
+  none). An attempt that fails, or a pedal that does not answer, is not tried again until the pedal was unplugged
+  and plugged in again or the user clicks. A pedal that goes silent while plugged in still gets the calm banner
+  with Reconnect and no automatic attempt (SB-007).
+  (5) *No repeated write.* A connection that is lost or closed sends nothing more, also when the port is back by
+  then; what was waiting to be sent is dropped, open questions are cancelled, and the new connection starts with the
+  four reads. The browser tests prove it with a write under way when the cable is pulled.
+  (6) *Disconnect* (this editor has the button in the header) switches connecting by itself off until Connect
+  device is used or the page is opened again. *The demo* asks the browser for nothing; leaving it does what
+  opening the page does. *Another program on the pedal:* MIDI ports are usually shared, so this shows as answers
+  nobody asked for (the existing note); where the ports cannot be opened the message is ge150pro-editor's, without
+  its Linux udev hint, which is about HID. *About at the start of a session* without a pedal: as there.
+  (7) *Wording:* "Connect device" and "Try the demo" replace "Connect pedal" and "Try without a pedal".
+- **SB-016 · 2026-12-11 · Klaus** — "Ok to use the effect names in the public", and, for the 21 parameters that had
+  no public source, "ok to use the names". This supersedes the "invented demo catalogue only" part of SB-003 and
+  SB-004 for the shipped app.
+  (1) The app ships `src/lib/catalog/public-catalog.json`: the public catalogue built in the research repository,
+  copied unchanged by `scripts/sync-catalog.mjs <checkout>`, which records the source commit and a hash in
+  `public-catalog.synced.json`; `npm test` fails when the copy differs. Only that one file is copied. At the time
+  of this decision it holds 10 modules, 159 effects and 637 parameters, none without a name, and 60 Sync links.
+  (2) Where it comes from, as each effect and parameter records in `source`: effect and parameter names, ranges,
+  steps, kinds, option lists and Sync links from SonicMaster (MIT); defaults, three effect numbers, two delay
+  effects, the accepted ranges, the delay menu's order and the note values measured on a pedal by this project;
+  the names, kind and step of 21 parameters and three Sync links from the vendor's catalogue, with Klaus's
+  approval. Names and numbers only: no descriptions or other vendor text.
+  (3) SonicMaster's copyright notice and licence text are in `THIRD-PARTY-NOTICES.md`, in the About panel's
+  catalogue block (which also says what this project measured) and in the README.
+  (4) With the catalogue, effects and parameters can be changed on a real pedal; SB-004's read-only rule applies
+  only when no catalogue could be loaded. Values are shown with the catalogue's units and kinds, Sync switches and
+  note values come from it, and the effect menus keep its order (the delay menu's is the pedal's).
+  (5) A catalogue file loaded by the visitor still overrides the shipped one.
+  (6) *The demo* uses the shipped catalogue too, with made-up presets (each takes the next effect of every module,
+  with the effect's defaults) and made-up preset names: the demo then shows what the editor shows with a pedal.
+  The invented catalogue stays for the unit tests and for the browser tests that need a pedal with known, small
+  contents, where it is loaded as a visitor's own file.
+  (7) The catalogue is loaded on demand (a connection, the demo, the About panel after the first visit), not with
+  the start page.
+  (8) A parameter the catalogue knew by number only would be shown as "Parameter n" with the pedal's value and not
+  be changed; none is left since the names were added, the code keeps the case.

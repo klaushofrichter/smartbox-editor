@@ -13,7 +13,11 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
   `node scripts/sync-protocol.mjs <checkout>`. `npm test` fails when the copy differs from `src/lib/protocol.synced.json`.
 - What overwrites stored data (save, rename, global settings) asks the user first in a dialog, every time, and only
   its yes passes `confirm`. The `confirm: true` calls live in `src/lib/store.svelte.ts` only; `store.test.ts` checks it.
-- Connecting does the four reads and nothing else, and only after a click. Every write is caused by a user action.
+- Connecting does the four reads and nothing else, whoever starts it. The first connection needs a click (the
+  browser asks for MIDI there); after that the editor connects by itself when the page opens or the pedal is plugged
+  in, like ge150pro-editor (SB-015): at most once per plugging-in, never before the port's six-second rest, never
+  into a pedal that went silent while plugged in, and a lost connection sends nothing more. Keep it that way: no
+  timer that retries. Every write is caused by a user action.
 - Not in the app, until a decision says otherwise: copy, import, IR or Clone upload, saving or renaming a preset that
   is not current, restoring a backup.
 - From a browser, receiving and the four reads of a connection are verified on the pedal (SB-014); writes from a
@@ -22,11 +26,15 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
 - The library refuses a parameter number the current effect does not have and a value outside its range, with no
   opt-in (SB-014). Offer only what the catalogue lists for the effect the module has now.
 
-## No vendor data (binding, SB-003)
+## Vendor data (binding, SB-003, SB-016)
 
-- No vendor catalogue, images, manual text, preset names of the pedal or research evidence in this repository. The
-  research repository is private: copy nothing from it but `lib/`.
-- The demo catalogue is invented and marked so. It is never used with a real pedal (SB-004).
+- No vendor images, manual text, preset names of the pedal or research evidence in this repository. The research
+  repository is private: copy nothing from it but `lib/` and the public catalogue.
+- `src/lib/catalog/public-catalog.json` is the shipped catalogue (effect and parameter names, ranges: SB-016) and a
+  copy. Do not edit it: `node scripts/sync-catalog.mjs <checkout>`; `npm test` fails when it differs from
+  `public-catalog.synced.json`. Its source's copyright notice and licence text stay in `THIRD-PARTY-NOTICES.md`,
+  the About panel and the README.
+- The demo catalogue is invented and marked so. It is for the tests and is never used with a real pedal (SB-004).
 - No model identifiers anywhere in the repository; the two trailer lines of a commit are the only exception.
 
 ## Conventions
@@ -44,7 +52,7 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
 
 ```sh
 npm ci
-npm test              # vitest (store, catalogue, diff, backups, log) and the library's own tests (node --test)
+npm test              # vitest (store, connecting, catalogue, diff, backups, log) and the library's own tests (node --test)
 npm run check         # svelte-check with TypeScript 7
 npm run build
 npm run e2e           # Playwright: chromium (all flows, simulated pedal behind WebMIDI), pixel, iphone, firefox
@@ -54,6 +62,8 @@ node scripts/audit.mjs
 ```
 
 The browsers come from `npx playwright install chromium firefox webkit`. The simulated pedal for the browser tests
-is `e2e/fake-midi.entry.ts` (the library's `sim/pedal.js` behind a replaced `navigator.requestMIDIAccess`); every test
+is `e2e/fake-midi.entry.ts` (the library's `sim/pedal.js` behind a replaced `navigator.requestMIDIAccess` and
+`navigator.permissions.query`; it can be allowed already, plugged in later, unplugged, or held by another
+program, and it has the invented effects or, with `realCatalog`, the shipped catalogue's); every test
 ends by checking that the pedal was sent nothing dangerous, nothing it rejected and nothing against the conversation
 rules (`e2e/helpers.ts`). Node 26 (`.nvmrc`).
