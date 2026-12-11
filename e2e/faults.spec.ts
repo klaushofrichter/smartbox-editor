@@ -42,7 +42,14 @@ test('silence: the editor stops sending, says so calmly, and reconnects on reque
   const banner = page.getByRole('alert');
   await expect(banner).toContainText('The pedal has stopped answering, so the editor has stopped sending.', { timeout: 10_000 });
   await expect(banner).toContainText('no acknowledgement for 11 49');
+  // three things to try, in this order (seen on a pedal: SB-024)
+  const remedies = banner.getByRole('listitem');
+  await expect(remedies).toHaveText([/^Reconnect\. The editor leaves the MIDI port alone for a few seconds/, /^Switch the pedal off and on\./, /^Restart the browser\./]);
+  await expect(banner).not.toContainText('reload this page');
   await expectAccessible(page);
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  await expect(page.getByRole('log')).toContainText('The editor has stopped sending. Try in this order: Reconnect; switch the pedal off and on; restart the browser.');
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
 
   // nothing more is sent into the silence, whatever is clicked
   const sent = (await receivedOpcodes(page)).length;
@@ -72,6 +79,7 @@ test('a pedal that never answers: connecting ends with the calm banner, after on
   await page.getByRole('main').getByRole('button', { name: 'Connect device' }).click();
   await expect(page.getByRole('alert')).toContainText('The pedal has stopped answering', { timeout: 15_000 });
   await expect(page.getByRole('alert')).toContainText('no complete answer to 12 43, asked twice');
+  await expect(page.getByRole('alert').getByRole('listitem')).toHaveText([/^Reconnect\./, /^Switch the pedal off and on\./, /^Restart the browser\./]);
   await page.waitForTimeout(1500);
   expect(await receivedOpcodes(page)).toEqual(['12 43', '12 43']);
 });
@@ -104,4 +112,24 @@ test('a message that is not understood is ignored and shown in the log', async (
   await expect(page.getByRole('log')).toContainText('A message from the pedal was not understood and is ignored');
   await page.getByRole('button', { name: 'Increase Preset volume' }).click();
   await expect(page.getByRole('slider', { name: 'Preset volume' })).toHaveValue('61');
+});
+
+test('switching the pedal off and on ends the silence: the editor connects again by itself, with the four reads', async ({ page }) => {
+  test.setTimeout(60_000);
+  await connect(page);
+  await page.evaluate(() => window.__pedal!.sim.faults.goSilent());
+  await page.locator('.panel').getByRole('switch', { name: 'AMP on' }).click();
+  await expect(page.getByTestId('silent')).toBeVisible({ timeout: 10_000 });
+  // off: the ports go away; on: they are back, and the pedal answers again
+  await page.evaluate(() => window.__pedal!.unplug());
+  const before = (await receivedOpcodes(page)).length;
+  await expect(page.getByTestId('silent')).toHaveCount(0);
+  await expect(page.getByTestId('unplugged')).toBeVisible();
+  await page.evaluate(() => {
+    window.__pedal!.sim.faults.wake();
+    window.__pedal!.plug();
+  });
+  await expect(page.getByText('USB', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect((await receivedOpcodes(page)).slice(before)).toEqual(['12 43', '12 41', '12 43', '12 10', '12 40']);
 });

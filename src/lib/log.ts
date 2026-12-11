@@ -48,7 +48,7 @@ export function describeHostMessage(d: Uint8Array): string {
       case 0x1148: return `${moduleName(u32(d, 2))}: parameter ${u32(d, 6)} = ${number(f32(d, 10))}`;
       case 0x1144: return `chain order ${Array.from(d.subarray(2, 11), moduleName).join(' → ')}`;
       case 0x1142: return d[2] === 1 ? `preset volume ${d[6]}` : `tempo ${d[6] | (d[7] << 8)} BPM`;
-      case 0x114d: return `footswitch ${d[2] + 1}: ${moduleName(d[3])} ${d[4] ? 'assigned' : 'removed'}`;
+      case 0x114d: return `${d[2] === 0 ? 'left' : 'right'} footswitch: ${moduleName(d[3])} ${d[4] ? 'assigned' : 'removed'}`;
       case 0x1111: return `WRITE SETTING (stored on the pedal): ${SETTING_BY_TAG.get(u32(d, 2))?.key ?? `tag ${u32(d, 2)}`} = ${i32(d, 6)}`;
       case 0x1116: return `WRITE SETTING (stored on the pedal): external footswitch slot ${d[2]} = target ${d[3]}`;
       case 0x1117: return `WRITE SETTING (stored on the pedal): expression pedal target ${d[3]}`;
@@ -89,7 +89,7 @@ export function describePedalMessage(d: Uint8Array): { text: string; warn: boole
     case 'moduleMask': return { text: `report: modules on: ${MODULES.filter((_, i) => i < 9 && (m.mask >>> i) & 1).join(' ') || 'none'}`, warn: false };
     case 'effect': return { text: `report: ${moduleName(m.module)} effect ${m.effect}`, warn: false };
     case 'chain': return { text: `report: chain order ${m.order.slice(0, 9).map(moduleName).join(' → ')}`, warn: false };
-    case 'footswitch': return { text: `report: footswitch ${m.footswitch + 1}: ${moduleName(m.module)} ${m.assigned ? 'assigned' : 'removed'}`, warn: false };
+    case 'footswitch': return { text: `report: ${m.footswitch === 0 ? 'left' : 'right'} footswitch: ${moduleName(m.module)} ${m.assigned ? 'assigned' : 'removed'}`, warn: false };
     case 'presetVolume': return { text: `report: preset volume ${m.volume}`, warn: false };
     case 'tempo': return { text: `report: tempo ${m.bpm} BPM`, warn: false };
     case 'syncChanged': return { text: 'report: a Sync switch changed', warn: false };

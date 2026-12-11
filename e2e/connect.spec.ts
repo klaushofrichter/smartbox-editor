@@ -135,6 +135,22 @@ test('the cable is pulled and put back: what was read stays, marked as not conne
   expect((await receivedOpcodes(page)).length).toBe(before + READS.length);
 });
 
+test('a pedal that was unplugged for longer than the port\'s rest is connected to as soon as it is back (SB-025)', async ({ page }) => {
+  test.setTimeout(60_000);
+  await connect(page);
+  await page.evaluate(() => window.__pedal!.unplug());
+  const before = (await receivedOpcodes(page)).length;
+  const banner = page.getByTestId('unplugged');
+  await expect(banner).toBeVisible();
+  // the rest counts from the unplug: after more than six seconds without the pedal, none of it is left
+  await page.waitForTimeout(6500);
+  expect((await receivedOpcodes(page)).length).toBe(before);
+  await page.evaluate(() => window.__pedal!.plug());
+  await expect(page.getByText('USB', { exact: true })).toBeVisible({ timeout: 2500 }); // not another six seconds
+  await expect(banner).toHaveCount(0);
+  expect((await receivedOpcodes(page)).slice(before)).toEqual(READS);
+});
+
 test('a write that was under way when the cable was pulled is not repeated after the reconnect', async ({ page }) => {
   test.setTimeout(60_000);
   await connect(page);

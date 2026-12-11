@@ -26,7 +26,12 @@ test('the start screen', async ({ page, isMobile }) => {
 
 test('the editor with every kind of control', async ({ page, isMobile }) => {
   await openDemo(page, isMobile);
-  await expectAccessible(page); // AMP: sliders, the two sides
+  await expectAccessible(page); // AMP: sliders, the two sides; the footswitches as the preset has them
+  const drv = page.getByRole('button', { name: 'DRV on the left footswitch' });
+  const was = await drv.getAttribute('aria-pressed');
+  await drv.click();
+  await expect(drv).toHaveAttribute('aria-pressed', was === 'true' ? 'false' : 'true');
+  await expectAccessible(page); // a footswitch assignment changed, and a module that is not offered for the other one
   await page.locator('.chain .mod', { hasText: 'DLY' }).click();
   await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Ping Pong' });
   await page.locator('.panel').getByRole('switch', { name: 'Sync' }).click();
