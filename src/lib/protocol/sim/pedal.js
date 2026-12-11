@@ -5,14 +5,19 @@
 // Copied from the hardware (specification sections 2, 4, 6, 7, 8.3 and 9):
 // - a read is answered with the data and no acknowledgement; a write with 14 08 00, after any reports it causes;
 // - a host write is not echoed. The first write to a clean preset sends 12 45 01 before the acknowledgement;
-//   a Sync switch write sends 12 42 05 30 01 00 01 before it;
+//   a Sync switch write that changes the switch sends 12 42 05 30 01 00 01 before it, after 12 45 01 when both
+//   are due (section 4); a switch written with the state it already has is only acknowledged (8.3);
 // - 11 43 answers 12 1B 01 00 00 00, then 12 45 00 if the old preset had changes, then the acknowledgement;
 //   selecting the current preset reloads it;
 // - 11 47 sets the new effect's parameters to their defaults and leaves the slots it does not use; selecting
-//   the effect a module already has changes nothing;
-// - a value above a parameter's range is stored as the top of the range;
-// - 11 4A answers 12 45 00 if there were changes, 12 1B 02 00 00 00, then the acknowledgement; 11 4C the last two;
+//   the effect a module already has changes nothing and sets no change mark (8.3);
+// - a value outside a parameter's range is clamped at both ends, with Sync on or off (8.3);
+// - 11 48 with a parameter number the current effect does not have overwrites parameter 0 (8.3);
+// - 11 4A answers 12 45 00 if there were changes, 12 1B 02 00 00 00, then the acknowledgement; 11 4C the last two.
+//   The new record and name can be read at once (section 9); names are zero-padded (8.6);
 // - edits "by hand" (the `hand` API) and control changes send the report first and 12 45 01 after it;
+// - tap tempo (control change 70): nothing on the first tap, the tempo report from the second on, nothing for
+//   taps slower than 40 BPM (section 2);
 // - global settings, drums, tuner and looper are never reported.
 //
 // Assumptions where the hardware's behaviour is not established are marked ASSUMPTION below.
@@ -170,8 +175,15 @@ export class SimulatedPedal {
     this.hand = {
       /** Turn the knob or press a footswitch to another preset. */
       selectPreset: (index) => this._selectByHand(index),
-      /** Turn a parameter knob. With a catalogue the value is clamped and a Sync switch behaves as on the pedal. */
+      /**
+       * Turn a parameter knob. With a catalogue the value is clamped and a Sync switch behaves as on the pedal.
+       * The pedal has no knob for a parameter number its current effect lacks: that throws.
+       */
       setParameter: (module, parameter, value) => {
+        const effect = this.catalog?.effect(module, this.live.effects[module]);
+        if (effect && !effect.params.some((p) => p.id === parameter)) {
+          throw new RangeError(`the effect in module ${module} has no parameter ${parameter}: nothing on the pedal changes it by hand`);
+        }
         const { syncChanged, applied } = this._applyParameter(module, parameter, value);
         this._handEdit([report.parameter(module, parameter, applied), ...(syncChanged ? [report.syncChanged()] : [])]);
       },
@@ -340,28 +352,45 @@ export class SimulatedPedal {
     return true;
   }
 
-  /** @returns {{ syncChanged: boolean, applied: number }} */
+  /**
+   * A write to one parameter (specification 8.3). `slot` is where the value landed, `changed` whether anything
+   * was written at all.
+   * @returns {{ syncChanged: boolean, applied: number, slot: number, changed: boolean }}
+   */
   _applyParameter(module, parameter, value) {
     const slots = this.live.values[module];
     const effect = this.catalog?.effect(module, this.live.effects[module]);
-    const definition = effect?.params.find((p) => p.id === parameter);
-    if (effect && definition) {
-      const governed = effect.params.filter((p) => p.sync === parameter);
-      if (governed.length) {
-        // A Sync switch: on puts the note division 4 into the governed slot, off its default (not the old value).
-        // ASSUMPTION: writing the state the switch already has behaves the same.
-        const on = clamp(Math.round(value), 0, 1);
-        slots[parameter] = on;
-        for (const g of governed) slots[g.id] = on ? SYNC_ON_DIVISION : g.default;
-        return { syncChanged: true, applied: on };
-      }
-      const synced = definition.sync != null && slots[definition.sync] === 1;
-      // Above the range: stored as the top (verified). ASSUMPTION: below the range, stored as the bottom.
-      value = synced ? clamp(value, 0, NOTE_DIVISIONS.length - 1) : clamp(value, definition.min, definition.max);
+    if (!effect) {
+      // Without a catalogue, or with an effect it does not list, the simulated pedal knows no ranges and no
+      // parameter list: the value is stored as written.
+      slots[parameter] = Math.fround(value);
+      return { syncChanged: false, applied: slots[parameter], slot: parameter, changed: true };
     }
-    // ASSUMPTION: a slot the current effect does not use takes the value as written.
-    slots[parameter] = Math.fround(value);
-    return { syncChanged: false, applied: slots[parameter] };
+    const definition = effect.params.find((p) => p.id === parameter);
+    if (!definition) {
+      // A parameter number the effect does not have overwrites parameter 0 (8.3, verified on two delays). The
+      // one exception seen there, an unlisted 0/1 parameter at number 4 of one effect, follows no stated rule
+      // and is not modelled.
+      // ASSUMPTION: the value is treated like any write to parameter 0 (clamped to its range); only values
+      // inside that range were written this way.
+      if (effect.params.some((p) => p.id === 0)) return this._applyParameter(module, 0, value);
+      slots[0] = Math.fround(value);
+      return { syncChanged: false, applied: slots[0], slot: 0, changed: true };
+    }
+    const governed = effect.params.filter((p) => p.sync === parameter);
+    if (governed.length) {
+      // A Sync switch: on puts the note division 4 into the governed slot, off its default (not the old value).
+      const on = clamp(Math.round(value), 0, 1);
+      // Written with the state it already has, it does nothing: the governed slot keeps its value (8.3).
+      if (slots[parameter] === on) return { syncChanged: false, applied: on, slot: parameter, changed: false };
+      slots[parameter] = on;
+      for (const g of governed) slots[g.id] = on ? SYNC_ON_DIVISION : g.default;
+      return { syncChanged: true, applied: on, slot: parameter, changed: true };
+    }
+    const synced = definition.sync != null && slots[definition.sync] === 1;
+    // Outside the range: clamped at both ends, with Sync on (note divisions 0-10) or off (8.3).
+    slots[parameter] = Math.fround(synced ? clamp(value, 0, NOTE_DIVISIONS.length - 1) : clamp(value, definition.min, definition.max));
+    return { syncChanged: false, applied: slots[parameter], slot: parameter, changed: true };
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -465,14 +494,19 @@ export class SimulatedPedal {
           ignore('effect number not in the catalogue');
           return this._acknowledge();
         }
-        // ASSUMPTION: selecting the effect the module already has does not mark the preset as changed.
+        // Selecting the effect the module already has is acknowledged and nothing more: no 12 45 01 on a clean
+        // preset (8.3).
         if (!this._applyEffect(module, effect)) return this._acknowledge();
         return this._hostEdit();
       }
       case 0x1148: {
         if (d.length !== 14 || readU32(d, 2) >= MODULE_COUNT || readU32(d, 6) >= SLOTS || !Number.isFinite(readF32(d, 10))) return reject();
-        const { syncChanged } = this._applyParameter(readU32(d, 2), readU32(d, 6), readF32(d, 10));
-        // ASSUMPTION: when both are due, 12 45 01 comes before 12 42 05 30 01 00 01.
+        const { syncChanged, changed } = this._applyParameter(readU32(d, 2), readU32(d, 6), readF32(d, 10));
+        // A Sync switch written with the state it already has: only the acknowledgement (8.3).
+        // ASSUMPTION: also on a clean preset, where it was not tried; it then sets no change mark, like selecting
+        // the effect a module already has.
+        if (!changed) return this._acknowledge();
+        // When both are due, 12 45 01 comes before 12 42 05 30 01 00 01 (section 4).
         return this._hostEdit(syncChanged ? [report.syncChanged()] : []);
       }
       case 0x1144: {
@@ -530,6 +564,7 @@ export class SimulatedPedal {
           ignore('factory presets cannot be overwritten');
           return this._acknowledge();
         }
+        // The name field is zero-padded (8.6); the new record and name are there for the next read (section 9).
         const field = d.subarray(6, 16);
         const end = field.indexOf(0) < 0 ? field.length : field.indexOf(0);
         const name = String.fromCharCode(...field.subarray(0, end));
@@ -569,6 +604,9 @@ export class SimulatedPedal {
     if (number === 68) return void (this._tempoHigh = value);
     if (number === 69) return this.hand.setTempo(128 * this._tempoHigh + value); // nothing changes until 69 arrives
     if (number === 70) {
+      // Tap tempo (section 2): nothing on the first tap; from the second on the tempo report, then 12 45 01 on a
+      // clean preset; taps further apart than a tempo of 40 give no report and no change.
+      // ASSUMPTION: taps closer together than a tempo of 260 give nothing either.
       const now = this._timers.now();
       const gap = this._lastTap === null ? null : now - this._lastTap;
       this._lastTap = now;

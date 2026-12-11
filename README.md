@@ -21,9 +21,9 @@ model names are those of their owners and are used only to describe what the app
 risk, without any warranty: see the [terms of use](TERMS.md).
 
 **Hardware status.** The messages the editor uses were verified on a Smart Box (firmware V1.0.5) by a native
-program, and Chrome receiving the pedal's messages is verified. **Sending from a browser has not been tried on a
-pedal yet**: everything the editor sends is so far tested only against a simulated pedal. The About panel shows the
-current status in detail.
+program. Receiving in Chrome: verified. Sending from Chrome: the four reads verified on the pedal (through the same
+library); **writes from a browser not yet tried**: every change the editor makes is so far tested only against a
+simulated pedal. The About panel shows the current status in detail.
 
 ![The editor: preset list, signal chain, preset volume and tempo, and the DLY module's parameters](docs/screenshots/editor.png)
 

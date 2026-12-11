@@ -41,8 +41,11 @@ export function presetLabel(index) {
 
 /**
  * The records of the settings block, in the order this pedal sends them (8.5). A decoder goes by tag, never by
- * position. `write` is set for the twelve tags whose write was verified on the pedal; the ranges are those of the
- * public editor and the manual, and only one step from the value the pedal held was actually written.
+ * position. `write` is set for the twelve tags whose write was verified on the pedal. The ranges are those of the
+ * public editor and the manual, and both ends of each were written and read back: brightness 0 and 10, master
+ * volume 0 and 100, the four levels -20 and 20, each stored as written (a negative level as one signed byte);
+ * the on/off settings and the jack type have no values beyond those written (8.5, gap 8). What the pedal does
+ * with a value outside a range is unknown: the guard refuses it.
  * @type {readonly SettingDefinition[]}
  */
 export const SETTINGS = Object.freeze([

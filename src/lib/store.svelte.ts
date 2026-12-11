@@ -10,7 +10,7 @@
 //   only (store.test.ts checks both).
 // - Everything is sent by the protocol library's client, behind its send guard. This file never builds bytes.
 import {
-  ClientStoppedError, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
+  ClientStoppedError, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, NOTE_DIVISIONS, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
   SETTING_BY_KEY, TEMPO_MAX, TEMPO_MIN, USER_PRESET_COUNT, VerifyError, isValidName, presetLabel,
 } from './protocol/index.js';
 import type { SmartBoxClient } from './protocol/index.js';
@@ -457,10 +457,19 @@ export class Editor {
     return this.edits[`p${module}.${parameter}`] ?? this.live?.values[module]?.[parameter] ?? 0;
   }
 
-  /** Set a parameter of the module's current effect. `final`: the slider was released, read the value back. */
+  /**
+   * Set a parameter of the module's current effect. `final`: the slider was released, read the value back.
+   *
+   * Only what the catalogue lists for the effect the module has now is sent, and only inside its range: the pedal
+   * writes a parameter number the effect does not have into the effect's parameter 0, and clamps a value outside
+   * the range (SB-014). The library refuses both as well; this keeps a control that is out of date (the effect was
+   * just changed on the pedal) from producing an error message.
+   */
   setParameter(module: number, param: CatalogParam, value: number, final: boolean) {
+    const effect = this.live && this.index?.effect(module, this.live.effects[module]);
+    if (!effect?.params.some((p) => p.id === param.id) || !Number.isFinite(value)) return Promise.resolve(undefined);
     const synced = param.sync != null && this.live?.values[module]?.[param.sync] === 1;
-    const send = synced ? Math.round(value) : snap(param, value);
+    const send = synced ? Math.min(NOTE_DIVISIONS.length - 1, Math.max(0, Math.round(value))) : snap(param, value);
     return this.stream(`p${module}.${param.id}`, send, final, (v, last) =>
       this.run(`Setting ${param.name}`, (client) => client.setParameter(module, param.id, v, { readBack: last })));
   }

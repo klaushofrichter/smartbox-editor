@@ -132,10 +132,24 @@ An acknowledgement only says the frame arrived (section 4). So:
 | `setModule`, `setAmpMode`, `setChain`, `setPresetVolume`, `setTempo`, `assignFootswitch` | read the live buffer and check; `{ readBack: false }` skips the read and updates the shadow instead |
 | `setEffect(module, effect)` | always reads the live buffer: the new effect's parameters come up with their defaults |
 | `setParameter(module, parameter, value)` | reads the live buffer; resolves with `{ requested, applied, clamped, live }` |
-| `setSynced(module, parameter, { sync, value })` | writes the Sync switch, then the value, then reads the live buffer (section 8.3) |
+| `setSynced(module, parameter, { sync, value })` | writes the Sync switch if it has to change, then the value, then reads the live buffer (section 8.3) |
 | `writeSetting`, `setFootswitchTarget`, `setExpressionTarget` | read `12 10` and check |
-| `savePreset(index, name, { confirm: true })` | waits 1 s, reads the stored preset and the name directory, checks both |
-| `renamePreset(index, name, { confirm: true })` | waits 1 s, reads the name directory and checks |
+| `savePreset(index, name, { confirm: true })` | waits 50 ms, reads the stored preset and the name directory, checks both |
+| `renamePreset(index, name, { confirm: true })` | waits 50 ms, reads the name directory and checks |
+
+A save needs no settle time: the pedal's acknowledgement takes about 110 ms (inside the 1 s limit for an
+acknowledgement), and a read 50 ms after it held the new record, three times out of three (section 9). The 50 ms
+are `timeouts.storeSettle`.
+
+**What `setParameter` refuses, always.** There is no opt-in for either:
+
+- **A parameter number the current effect does not have.** The pedal acknowledges such a write and puts the value
+  into parameter 0 of the effect (section 8.3, seen on two delays). The client reads which effect the module has
+  and sends only parameter numbers the catalogue lists for it; without a catalogue it sends no parameter at all.
+- **A value outside the parameter's range** (0–10 while its Sync switch is on). The pedal clamps it at both ends
+  and acknowledges it (section 8.3). The client refuses with a `RangeError` that names the range instead of
+  sending a value that will not be the one applied; clamp in your application if you want that. `clamped` in
+  the result stays, for a pedal whose range is narrower than your catalogue's.
 
 A failed check rejects with `VerifyError`. The live buffer is always read between two `12 43` and accepted only
 when both give the same preset (section 5).
@@ -162,9 +176,9 @@ change; those that change the preset, a module or a preset value are followed th
 
 The effect and parameter catalogue is the vendor's data and is not part of this library. Give the client a
 catalogue object at run time (`{ modules: [{ id, effects: [{ id, name, params: [{ id, min, max, default, sync }] }] }] }`,
-the shape described in `catalog.js`). With it the client checks effect numbers and parameter ranges before
-sending and knows which parameter is a Sync switch. Without it, `setEffect` and `setParameter` need
-`{ untestedOnHardware: true }`, and `setSynced` is not available.
+the shape described in `catalog.js`). With it the client checks effect numbers, parameter numbers and parameter
+ranges before sending and knows which parameter is a Sync switch. Without it, `setEffect` needs
+`{ untestedOnHardware: true }`, and `setParameter` and `setSynced` are not available.
 
 ### Simulated pedal
 
@@ -179,17 +193,20 @@ pedal.connect((bytes) => client.receive(bytes));
 It holds 100 presets, a live buffer, the settings and the drum, tuner and looper state, and answers as the
 specification describes the hardware: frame by frame, reports before the acknowledgement, `12 45 01` before the
 acknowledgement of the first write to a clean preset, the `11 43` answer sequence, no echo of host writes,
-`11 47` leaving unused slots, clamping, Sync, save and rename. `pedal.hand.*` makes edits "by hand" with the
+`11 47` leaving unused slots, clamping at both ends, a parameter number the effect lacks landing in parameter 0,
+Sync (a switch written with the state it already has is only acknowledged), tap tempo, save and rename. `pedal.hand.*` makes edits "by hand" with the
 reports the hardware sends. `pedal.faults` injects the three faults of section 4.1: `holdNextAck()`,
 `dropStartOfNextLongAnswer()` and `goSilent()`. `pedal.rejected`, `pedal.dangerous` and `pedal.ruleBreaks`
 record what a host should never have sent.
 
 Where the hardware's behaviour is not established, the simulated pedal assumes something and says so in a
-comment marked `ASSUMPTION` in `sim/pedal.js`: a value below a range is stored as the bottom; a value written to
-a slot the effect does not use is stored as written; an effect number it does not know is acknowledged and
-ignored; selecting the effect a module already has does not set the change mark; writing a Sync switch the
-state it already has behaves like a change; `12 45 01` comes before `12 42 05 30 …` when both are due; a save
-or rename aimed at a factory preset is acknowledged and ignored. Do not take these as facts about the pedal.
+comment marked `ASSUMPTION` in `sim/pedal.js`: an effect number it does not know is acknowledged and ignored; a
+save or rename aimed at a factory preset is acknowledged and ignored (what the pedal answers to a write it
+refuses is unknown, section 4); a save to another slot than the current one leaves the change mark; a value that
+lands in parameter 0 because the effect lacks the parameter number is clamped like any write to parameter 0; a
+Sync switch written with the state it already has sets no change mark on a clean preset; taps faster than a
+tempo of 260 give nothing. Do not take these as facts about the pedal. The one effect seen to take an unlisted
+parameter number where it was written (section 8.3) follows no stated rule and is not modelled.
 
 `testkit/rig.js` wires a client to a simulated pedal on a fake clock, so tests with one-second time limits run
 in no time.
@@ -204,7 +221,7 @@ Verified on the pedal (firmware V1.0.5, USB, macOS), and what this library sends
 | The reads `12 43`, `12 10`, `12 40`, `12 41`, `12 4F`, `12 20`, `12 24` and their layouts | sections 5, 8.5–8.7 |
 | The live writes `11 43`, `11 49` (also module 9), `11 47`, `11 48`, `11 44`, `11 42`, `11 4D` | section 7 |
 | All effects and parameters of the catalogue, within the catalogue's ranges; Sync for all 60 synced parameters | section 8.3 |
-| `11 11` for twelve tags, `11 16`, `11 17` | sections 7, 8.5 |
+| `11 11` for twelve tags, over the full range of each (both ends written and read back); `11 16`, `11 17` | sections 7, 8.5, gap 8 |
 | `11 4A` and `11 4C` on the current preset | section 9 |
 | The pedal's reports and the acknowledgement | section 6 |
 | Control changes 1, 6, 7, 22–25, 43–51, 58, 59, 68+69, 70, 92–95 on channel 1 | section 2 |
@@ -216,16 +233,22 @@ Untested on hardware. Each needs `{ untestedOnHardware: true }`, and none reache
 |---|---|---|
 | `savePreset` / `renamePreset` for a preset that is not the current one | only the current preset was saved and renamed | section 9 |
 | `setFootswitchTarget` / `setExpressionTarget` while the EXP/FS jack type does not match | each was written with the jack type set to match | section 7 |
-| `setParameter` with a value outside the catalogue's range, or for a parameter the current effect does not have | clamping was verified in one case only; values below a range never | section 8.3 |
-| `setEffect` with a number that is not in the catalogue for that module | only the catalogue's numbers were selected | section 8.3 |
-| `setEffect` / `setParameter` without a catalogue | the library cannot tell whether the value is inside what was verified | section 8.3 |
+| `setEffect` with a number that is not in the catalogue for that module | only the catalogue's numbers were selected; what the pedal answers to a number it does not know, and what it does with it, is unknown | sections 4, 8.3 |
+| `setEffect` without a catalogue | the library cannot tell whether the number is one that was verified | section 8.3 |
 | `wrapForBluetooth` (the `80 80` header) | from a public source; nothing was sent over Bluetooth | section 2 |
+
+Tested on hardware and refused by the client, with no opt-in, because the pedal does something other than what
+was asked (section 8.3): `setParameter` for a parameter number the current effect does not have (it overwrites
+parameter 0), `setParameter` with a value outside the range (it is clamped), and so `setParameter` without a
+catalogue.
 
 Verified more narrowly than the library allows, without an opt-in. Know this before you rely on it:
 
-- **Global settings**: each of the twelve was changed by one step from the value the pedal held and restored. The
-  full ranges in `constants.js` (`SETTINGS[n].write`) come from the public editor and the manual (section 8.5,
-  gap 8). The meaning of most tags is from public sources.
+- **Global settings**: the full ranges in `constants.js` (`SETTINGS[n].write`) are verified at both ends:
+  brightness 0 and 10, master volume 0 and 100, input, USB record, monitor and Bluetooth record level −20 and 20
+  (one signed byte), each stored as written; the on/off settings and the jack type have no further values
+  (section 8.5, gap 8). What the pedal does with a value outside a range is unknown; the guard refuses it. The
+  meaning of most tags is from public sources.
 - **Chain orders**: the 720 orders the public editor offers pass the guard; two of them were sent (section 8.4).
 - **Drum rhythm and volume** (control changes 94, 95) were verified with the drum editor open.
 - **Note divisions** `NOTE_DIVISIONS` were read on a delay; whether modulation rates show the same names is
@@ -234,8 +257,11 @@ Verified more narrowly than the library allows, without an opt-in. Know this bef
   pedal's menu (gap 2).
 - **Parsed but never seen on this pedal**: `12 1B` domains 3 and 4, a pushed `12 41`, acknowledgement statuses
   other than 0 and the stray 1.
-- **Browsers**: receiving the pedal's frames through WebMIDI is verified in Chrome on a Mac; sending from a
-  browser is not tested yet (section 2, gap 1). Everything that was sent to the pedal was sent by a native program.
+- **Browsers**: receiving the pedal's frames through WebMIDI is verified in Chrome on a Mac. Sending from a
+  browser is verified for the four reads `12 43`, `12 10`, `12 40` and `12 41`: from Chrome 158, through
+  `connectWebMidi` and the guarded client, 80 of 80 were answered, every `midimessage` event was exactly one
+  frame, and the timings were those of the native sender (section 2). Writes from a browser are untested: every
+  write the pedal has received came from a native program.
 - **A MIDI port is shared.** Another program that talks to the pedal at the same time has its answers and
   acknowledgements delivered to this client too (section 2). The client ignores answers it did not ask for, but
   it cannot tell another program's `14 08 00` from its own: do not run two editors at once.
@@ -266,7 +292,7 @@ Edge have it, Firefox asks the user to allow it per site, Safari does not.
     const { index, live, settings, names } = await client.readAll();
 
     await client.setModule(7, false);                        // DLY off, read back
-    const { applied } = await client.setParameter(7, 0, 35); // read back; may be clamped
+    const { applied } = await client.setParameter(7, 0, 35); // read back; refused if outside the catalogue
     await client.setSynced(7, 1, { sync: true, value: 7 });  // delay time to 1/8
 
     if (confirm(`Overwrite ${names[index]} with the current sound?`)) {
