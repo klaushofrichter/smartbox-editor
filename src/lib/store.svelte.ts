@@ -13,7 +13,7 @@
 //   data, but it cannot be brought back (SB-018).
 // - Everything is sent by the protocol library's client, behind its send guard. This file never builds bytes.
 import {
-  ClientStoppedError, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, NOTE_DIVISIONS, indexCatalog, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
+  ClientStoppedError, CLONE_MODULE, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, MODULES, NOTE_DIVISIONS, indexCatalog, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
   SETTING_BY_KEY, TEMPO_MAX, TEMPO_MIN, USER_PRESET_COUNT, VerifyError, isValidName, presetLabel,
 } from './protocol/index.js';
 import type { SmartBoxClient } from './protocol/index.js';
@@ -24,6 +24,7 @@ import { moveModule } from './chain';
 import { connectSimulated, connectUsb, ConnectError, midiPermission, watchPedal, type ConnectOptions, type Connection, type PedalWatch } from './device';
 import { presetDiff, type DiffRow } from './diff';
 import { errorText } from './files';
+import { SILENCE_ADVICE } from './silence';
 import { TrafficDecoder, type LogEntry } from './log';
 
 export const APP_VERSION: string = import.meta.env?.VITE_APP_VERSION ?? 'development build';
@@ -78,8 +79,18 @@ const nothingSent = (): Unreported => ({
 });
 
 const LOG_LIMIT = 400;
-/** How long the MIDI ports stay closed before a reconnect: the one observed silence ended after some seconds without any program on the port. */
+/**
+ * How long the editor leaves the pedal's MIDI ports alone before it opens them again: the one silence that ended
+ * without switching the pedal off ended after six seconds without any program on the port (SB-007).
+ *
+ * The rest counts from the moment the editor last let go of the ports: when it closed them, or lost them because the
+ * pedal was unplugged (SB-025). It does not start anew when the ports reappear: ports that are gone are open to
+ * nobody, so a pedal that was away for longer than the rest is connected to as soon as it is back.
+ */
 export const PORT_REST_MS = 6000;
+
+/** How much of the ports' rest is left at `now`, in ms, when the editor let go of them at `releasedAt`. */
+export const restLeft = (releasedAt: number, rest: number, now: number) => Math.max(0, releasedAt + rest - now);
 const plain = <T,>(value: T): T => (value == null ? value : JSON.parse(JSON.stringify(value)));
 const started = Date.now();
 
@@ -102,6 +113,8 @@ export class Editor {
   dirty: boolean | null = $state(null);
   names: string[] = $state([]);
   settings: Settings | null = $state(null);
+  /** When `settings` was read from the pedal (Date.now()). The pedal never reports a change to them (SB-026). */
+  settingsReadAt: number | null = $state(null);
   unreported: Unreported = $state(nothingSent());
   /** The module whose panel is open, 0-8. */
   selectedModule = $state(3);
@@ -149,8 +162,10 @@ export class Editor {
   /** The pedal that is plugged in now was already connected to, or tried: no further attempt without a click. */
   private autoSpent = false;
   private autoTimer: ReturnType<typeof setTimeout> | undefined;
-  /** When the last connection to a pedal ended. */
-  private closedAt = -Infinity;
+  /** When the editor last let go of the pedal's ports: closed them, or lost them to an unplug. The rest counts from here. */
+  private releasedAt = -Infinity;
+  /** Where `settings` came from: the pedal's last answer to a settings read. */
+  private settingsSource: unknown = null;
 
   get ready() {
     return this.status === 'ready';
@@ -217,14 +232,15 @@ export class Editor {
   };
 
   /**
-   * The pedal was plugged in: connect to it by itself, once. Not before the ports have rested since the last
-   * connection ended (SB-007), and not again for the same plugging-in: when this attempt fails, the next one needs a
-   * click, or the pedal unplugged and plugged in again. So it cannot loop.
+   * The pedal was plugged in: connect to it by itself, once. Not before the ports have rested since the editor let
+   * go of them (SB-007; counted from the close or the unplug, not from now: SB-025), and not again for the same
+   * plugging-in: when this attempt fails, the next one needs a click, or the pedal unplugged and plugged in again.
+   * So it cannot loop.
    */
   private connectSoon() {
     if (!this.auto || this.autoSpent || (this.status !== 'idle' && this.status !== 'unplugged')) return;
     this.autoSpent = true;
-    const wait = Math.max(0, this.closedAt + this.portRest - Date.now());
+    const wait = restLeft(this.releasedAt, this.portRest, Date.now());
     this.returningSoon = wait > 0;
     clearTimeout(this.autoTimer);
     this.autoTimer = setTimeout(() => {
@@ -307,7 +323,7 @@ export class Editor {
       client.on('stopped', ({ reason }: { reason: string }) => {
         this.stopReason = reason;
         this.status = 'stopped';
-        this.note(`The pedal does not answer (${reason}). The editor has stopped sending.`, true);
+        this.note(`The pedal does not answer (${reason}). The editor has stopped sending. ${SILENCE_ADVICE}`, true);
       }),
       client.on('stray', ({ status }: { status: number }) => {
         if (status === 1) return; // expected after a port is opened; the traffic line says so
@@ -338,6 +354,11 @@ export class Editor {
     this.live = plain(shadow.live);
     this.dirty = this.local === true ? true : shadow.dirty ?? this.local;
     this.names = shadow.names ? shadow.names.slice() : [];
+    if (shadow.settings !== this.settingsSource) {
+      // a new answer to a settings read: the client keeps each answer as an object of its own
+      this.settingsSource = shadow.settings;
+      this.settingsReadAt = shadow.settings ? Date.now() : null;
+    }
     this.settings = plain(shadow.settings);
     this.unreported = { tunerOpen: shadow.tunerOpen, looperOpen: shadow.looperOpen, drums: { ...shadow.drums }, looper: { ...shadow.looper } };
   }
@@ -355,7 +376,7 @@ export class Editor {
     this.stopReason = '';
     this.foreign = false;
     this.progress = null;
-    if (conn?.kind === 'usb') this.closedAt = Date.now();
+    if (conn?.kind === 'usb') this.releasedAt = Date.now();
     return conn;
   }
 
@@ -369,6 +390,8 @@ export class Editor {
     this.dirty = null;
     this.names = [];
     this.settings = null;
+    this.settingsSource = null;
+    this.settingsReadAt = null;
     this.unreported = nothingSent();
     this.selfTest = null;
     if (conn) {
@@ -683,6 +706,32 @@ export class Editor {
     return this.edit('Changing the chain order', (client) => client.setChain(order));
   }
 
+  /** Whether `module` is assigned to a footswitch (0 left, 1 right), as the live sound says. */
+  footswitchHas(footswitch: number, module: number): boolean {
+    return !!this.live && (((this.live.footswitchMasks[footswitch] ?? 0) >>> module) & 1) === 1;
+  }
+
+  /**
+   * Whether the editor offers this change of a footswitch's modules (SB-027). Removing is always offered. Assigning
+   * is offered for a module that is on neither footswitch: a module on both at once was never tried on a pedal.
+   */
+  canAssignFootswitch(footswitch: number, module: number, assigned: boolean): boolean {
+    if (!this.live || ![0, 1].includes(footswitch) || !Number.isInteger(module) || module < 0 || module >= CLONE_MODULE) return false;
+    if (this.footswitchHas(footswitch, module) === assigned) return false;
+    return !assigned || !this.footswitchHas(1 - footswitch, module);
+  }
+
+  /**
+   * Assign a module to one of the pedal's two footswitches, or remove it (`11 4D`). A live write like a module
+   * switch: part of the preset's unsaved changes, stored only by a save. The live sound is read back afterwards,
+   * so the panel shows what the pedal holds.
+   */
+  assignFootswitch(footswitch: number, module: number, assigned: boolean) {
+    if (!this.canAssignFootswitch(footswitch, module, assigned)) return Promise.resolve(undefined);
+    const what = `${assigned ? 'Assigning' : 'Removing'} ${MODULES[module]} ${assigned ? 'to' : 'from'} the ${footswitch === 0 ? 'left' : 'right'} footswitch`;
+    return this.edit(what, (client) => client.assignFootswitch(footswitch, module, assigned));
+  }
+
   get volume(): number {
     return this.edits.volume ?? this.live?.volume ?? 0;
   }
@@ -785,7 +834,10 @@ export class Editor {
   // ---------------------------------------------------------------------------------------------------------------
   // Global settings
 
-  /** Read the global settings again (the pedal does not report changes made in its own menu). */
+  /**
+   * Read the global settings again: one read (`12 10`), nothing else. The pedal does not report changes made in
+   * its own menu or with its volume knob, so the settings panel does this every time it opens (SB-026).
+   */
   refreshSettings() {
     return this.run('Reading the settings', (client) => client.readSettings());
   }

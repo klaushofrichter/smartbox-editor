@@ -7,6 +7,8 @@ import { createDemoState, demoName } from './demo';
 import { midiPermission, midiSupport, watchPedal } from './device';
 import { presetDiff, sameSound } from './diff';
 import { HARDWARE_STATUS, HARDWARE_SUMMARY } from './hardware';
+import { SILENCE_ADVICE, SILENCE_REMEDIES } from './silence';
+import { PORT_REST_MS, restLeft } from './store.svelte';
 import { TrafficDecoder, describeHostMessage } from './log';
 import { build, cc, encodeHostMessage, encodeMessage, fromHex, isValidChain, isValidName } from './protocol/index.js';
 import { encodeLive, report } from './protocol/sim/encode.js';
@@ -245,21 +247,43 @@ describe('small things the pages show', () => {
   });
 
   test('hardware status says what is verified on a pedal and what is simulator only', () => {
-    // the first run of the editor on a pedal (SB-017): when, with what, and what is still simulator only
-    expect(HARDWARE_SUMMARY).toMatch(/Verified on a pedal from Chrome on 11 December 2026 \(firmware V1\.0\.5, editor version 2026\.12\.10\.2\)/);
+    // the two runs of the editor on a pedal (SB-017, SB-024): when, with what, and what is still simulator only
+    expect(HARDWARE_SUMMARY).toMatch(/Verified on a pedal from Chrome on 11 December 2026 \(firmware V1\.0\.5, editor versions 2026\.12\.10\.2 and 2026\.12\.11\.1\)/);
     expect(HARDWARE_SUMMARY).toMatch(/save and rename/);
-    expect(HARDWARE_SUMMARY).toMatch(/Tried only against a simulated pedal so far: copying a preset, the looper controls, chain order, footswitch assignment, global settings and backups from the editor, and connecting by itself/);
+    expect(HARDWARE_SUMMARY).toMatch(/the pedal can stop answering after a replug until it is switched off and on \(seen once in two\)/);
+    expect(HARDWARE_SUMMARY).toMatch(/Tried only against a simulated pedal so far: copying a preset, the looper controls, drum rhythm and volume with the drum editor closed, footswitch assignment, and the three states of the unsaved-changes button/);
     const status = (what: string) => HARDWARE_STATUS.find((r) => r.what === what)?.status;
-    expect(status('Reading from the browser')).toBe('pedal');
-    expect(status('Following the pedal')).toBe('pedal');
-    expect(status('Writing from the browser: live changes')).toBe('pedal');
-    expect(status('Writing from the browser: save and rename')).toBe('pedal');
-    expect(status('Tuner, looper screen, drum editor, drum Play and Stop')).toBe('pedal');
-    for (const what of ['Looper: record, play, stop, delete, volumes, Pre/Post', 'Copying a preset', 'Chain order, footswitch assignment', 'Global settings from the editor', 'Backups from the editor', 'Connecting by itself, unplugging and plugging in again']) {
+    const note = (what: string) => HARDWARE_STATUS.find((r) => r.what === what)!.note;
+    for (const what of [
+      'Reading from the browser', 'Following the pedal', 'Writing from the browser: live changes', 'Writing from the browser: save and rename',
+      'Tuner, looper screen, drum editor, drum Play and Stop',
+      // moved by the second run
+      'Chain order', 'Global settings from the editor', 'Backups from the editor', 'Connecting by itself', 'Unplugging and plugging in again',
+      'Asking before unsaved changes are left', 'What the pedal never reports',
+    ]) {
+      expect(status(what), what).toBe('pedal');
+    }
+    for (const what of ['Looper: record, play, stop, delete, volumes, Pre/Post', 'Copying a preset', 'Drum rhythm and volume', 'Footswitch assignment', 'The unsaved-changes button’s three states']) {
       expect(status(what), what).toBe('simulator');
     }
-    expect(HARDWARE_STATUS.find((r) => r.what === 'Following the pedal')!.note).toMatch(/knob turned by hand .* has not been tried/);
+    expect(note('Following the pedal')).toMatch(/parameter knob turned by hand/);
+    expect(note('Following the pedal')).not.toMatch(/has not been tried/);
+    expect(note('Unplugging and plugging in again')).toMatch(/It works, but the pedal can stop answering after a replug until it is switched off and on \(seen once in two\)/);
+    expect(note('What the pedal never reports')).toMatch(/Bluetooth/);
     expect(new Set(HARDWARE_STATUS.map((r) => r.what)).size).toBe(HARDWARE_STATUS.length);
+  });
+  test('when the pedal stops answering: three remedies, in the order to try them', () => {
+    expect(SILENCE_REMEDIES.map((r) => r.step)).toEqual(['Reconnect', 'Switch the pedal off and on', 'Restart the browser']);
+    expect(SILENCE_ADVICE).toBe('Try in this order: Reconnect; switch the pedal off and on; restart the browser.');
+    for (const remedy of SILENCE_REMEDIES) expect(remedy.note.length).toBeLessThan(140); // calm and short
+  });
+  test('the ports\' rest counts from when the editor let go of them, and is over when that long has passed', () => {
+    expect(restLeft(1000, 6000, 1000)).toBe(6000);
+    expect(restLeft(1000, 6000, 5500)).toBe(1500);
+    expect(restLeft(1000, 6000, 7000)).toBe(0);
+    expect(restLeft(1000, 6000, 18_400)).toBe(0); // an unplug of 17 seconds: no wait when the pedal is back
+    expect(restLeft(-Infinity, 6000, 0)).toBe(0); // nothing was open yet
+    expect(PORT_REST_MS).toBe(6000);
   });
   test('the terms have a version and name who this is not', () => {
     expect(TERMS_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}$/);

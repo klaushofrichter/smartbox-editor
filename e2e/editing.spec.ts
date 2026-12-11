@@ -1,6 +1,6 @@
 // Editing the live sound on a pedal, and following what is done on the pedal itself.
 import type { Page } from '@playwright/test';
-import { PERSISTENT, connect, currentPreset, expect, moduleButton, presetButton, receivedOpcodes, test } from './helpers';
+import { PERSISTENT, connect, currentPreset, expect, expectAccessible, moduleButton, presetButton, receivedOpcodes, test } from './helpers';
 
 const live = (page: Page) => page.evaluate(() => window.__pedal!.sim.live);
 const panel = (page: Page) => page.locator('.panel');
@@ -116,6 +116,87 @@ test('the chain: modules move, the amp block as one', async ({ page }) => {
   await page.keyboard.press('Enter');
   await expect.poll(names).toEqual(['NR', 'FX1', 'FX2', 'DLY', 'RVB', 'DRV', 'AMP', 'IR', 'EQ']);
   expect((await live(page)).chain).toEqual([0, 1, 6, 7, 8, 2, 3, 4, 5, 9]);
+});
+
+test('footswitches: a module is assigned and removed with a live write, read back; the other footswitch is not offered meanwhile (SB-027)', async ({ page }) => {
+  await connect(page);
+  const section = page.getByTestId('footswitches');
+  const left = section.getByRole('group', { name: 'Left footswitch' });
+  const right = section.getByRole('group', { name: 'Right footswitch' });
+  const pressed = async (group: typeof left) => (await group.getByRole('button', { pressed: true }).allTextContents()).map((t) => t.trim());
+  const names = ['NR', 'FX1', 'DRV', 'AMP', 'IR', 'EQ', 'FX2', 'DLY', 'RVB'];
+  const of = (mask: number) => names.filter((_, m) => (mask >> m) & 1);
+  const masks = async () => (await live(page)).footswitchMasks;
+  // what the pedal holds, left and right
+  const before = await masks();
+  expect(await pressed(left)).toEqual(of(before[0]));
+  expect(await pressed(right)).toEqual(of(before[1]));
+  await expect(left.getByRole('button')).toHaveText(names);
+  await expectAccessible(page);
+
+  const free = names.findIndex((_, m) => !((before[0] | before[1]) >> m & 1));
+  const name = names[free];
+  const sent = (await receivedOpcodes(page)).length;
+  const button = left.getByRole('button', { name: `${name} on the left footswitch` });
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  expect((await masks())[0]).toBe(before[0] | (1 << free));
+  expect((await masks())[1]).toBe(before[1]);
+  // one live write, then the live sound read back
+  expect((await receivedOpcodes(page)).slice(sent)).toEqual(['11 4D', '12 43', '12 41', '12 43']);
+  expect(await page.evaluate((n) => window.__pedal!.sim.received.filter((r) => r.kind === 'message')[n].bytes, sent)).toEqual([0x11, 0x4d, 0, free, 1]);
+  await expect(currentPreset(page)).toContainText('*'); // an unsaved change of the preset
+  // the same module is not offered for the other footswitch while it is on this one
+  const other = right.getByRole('button', { name: `${name} on the right footswitch` });
+  await expect(other).toBeDisabled();
+  await expect(other).toHaveAttribute('title', `${name} is on the other footswitch: remove it there first`);
+  await expectAccessible(page);
+
+  // it shows among the unsaved changes
+  await page.getByRole('button', { name: 'Review unsaved changes' }).click();
+  const review = page.getByRole('dialog', { name: 'Unsaved changes' });
+  await expect(review.getByRole('row', { name: /Left switches/ })).toContainText(name);
+  await review.getByRole('button', { name: 'Close' }).click();
+
+  // and back
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  expect(await masks()).toEqual(before);
+  await expect(other).toBeEnabled();
+  expect(await page.evaluate(() => window.__pedal!.sim.received.filter((r) => r.kind === 'message').filter((r) => r.bytes[1] === 0x4d).map((r) => r.bytes))).toEqual([[0x11, 0x4d, 0, free, 1], [0x11, 0x4d, 0, free, 0]]);
+  // on the right footswitch
+  await other.click();
+  await expect(other).toHaveAttribute('aria-pressed', 'true');
+  expect((await masks())[1]).toBe(before[1] | (1 << free));
+  await other.click();
+  await expect(other).toHaveAttribute('aria-pressed', 'false');
+  expect(await masks()).toEqual(before);
+  // the stored preset was not touched
+  expect(await page.evaluate(() => window.__pedal!.sim.presets[0].preset.footswitchMasks)).toEqual(before);
+});
+
+test('footswitches: an assignment made on the pedal is reported (12 4D) and shows at once, with nothing sent', async ({ page }) => {
+  await connect(page);
+  const section = page.getByTestId('footswitches');
+  const before = (await live(page)).footswitchMasks;
+  const free = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((m) => !((before[0] | before[1]) >> m & 1))!;
+  const name = ['NR', 'FX1', 'DRV', 'AMP', 'IR', 'EQ', 'FX2', 'DLY', 'RVB'][free];
+  const button = section.getByRole('button', { name: `${name} on the right footswitch` });
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  const sent = (await receivedOpcodes(page)).length;
+  await page.evaluate((m) => window.__pedal!.sim.hand.assignFootswitch(1, m, true), free);
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(currentPreset(page)).toContainText('*');
+  await page.evaluate((m) => window.__pedal!.sim.hand.assignFootswitch(1, m, false), free);
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  expect((await receivedOpcodes(page)).length).toBe(sent);
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  await expect(page.getByRole('log')).toContainText(`report: right footswitch: ${name} assigned`);
+  // unplugged: shown as last read, not offered
+  await page.evaluate(() => window.__pedal!.unplug());
+  await expect(page.getByTestId('unplugged')).toBeVisible();
+  for (const b of await section.getByRole('button').all()) await expect(b).toBeDisabled();
 });
 
 test('preset volume, tempo and tap', async ({ page }) => {

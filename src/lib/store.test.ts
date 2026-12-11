@@ -109,6 +109,132 @@ describe('following the pedal', () => {
   });
 });
 
+describe('footswitch assignment (SB-027)', () => {
+  const masks = () => editor.live!.footswitchMasks.slice();
+
+  test('the panel\'s state is the live sound\'s: left and right, one bit per module', () => {
+    expect(masks()).toEqual(pedal.live.footswitchMasks);
+    for (const footswitch of [0, 1]) {
+      for (let module = 0; module < 9; module++) {
+        expect(editor.footswitchHas(footswitch, module), `${footswitch}/${module}`).toBe(((pedal.live.footswitchMasks[footswitch] >>> module) & 1) === 1);
+      }
+    }
+  });
+
+  test('round trip: assign a module, see it on the pedal and read back, remove it again; live writes only', async () => {
+    const before = masks();
+    const module = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((m) => !editor.footswitchHas(0, m) && !editor.footswitchHas(1, m))!;
+    const sent = messages().length;
+    await editor.assignFootswitch(0, module, true);
+    expect(messages().slice(sent)).toEqual(['11 4D', '12 43', '12 41', '12 43']); // the write, then the live sound read back
+    expect(pedal.received.filter((r) => r.kind === 'message').at(sent)!.bytes).toEqual([0x11, 0x4d, 0, module, 1]);
+    expect(pedal.live.footswitchMasks[0]).toBe((before[0] | (1 << module)) >>> 0);
+    expect(editor.footswitchHas(0, module)).toBe(true);
+    expect(masks()).toEqual(pedal.live.footswitchMasks);
+    expect(editor.dirty).toBe(true); // part of the preset's unsaved changes
+    expect((await editor.unsavedChanges())!.map((r) => `${r.section}: ${r.setting}`)).toEqual(['Footswitch: Left switches']);
+
+    await editor.assignFootswitch(0, module, false);
+    expect(pedal.received.filter((r) => r.kind === 'message').findLast((r) => r.bytes[1] === 0x4d)!.bytes).toEqual([0x11, 0x4d, 0, module, 0]);
+    expect(masks()).toEqual(before);
+    expect(pedal.live.footswitchMasks).toEqual(before);
+    expect(await editor.unsavedChanges()).toEqual([]);
+    expect(persistentSent()).toEqual([]);
+    // nothing was stored: the preset on the pedal still holds what it held
+    expect(pedal.presets[editor.current!].preset.footswitchMasks).toEqual(before);
+  });
+
+  test('the right footswitch is the second set, and a save stores the assignment', async () => {
+    const module = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((m) => !editor.footswitchHas(0, m) && !editor.footswitchHas(1, m))!;
+    await editor.assignFootswitch(1, module, true);
+    expect(pedal.received.filter((r) => r.kind === 'message').findLast((r) => r.bytes[1] === 0x4d)!.bytes).toEqual([0x11, 0x4d, 1, module, 1]);
+    expect(editor.footswitchHas(1, module)).toBe(true);
+    expect(editor.footswitchHas(0, module)).toBe(false);
+    const saving = editor.save();
+    const ask = await question('save');
+    expect(ask.rows.map((r) => r.setting)).toEqual(['Right switches']);
+    ask.answer({ name: ask.name });
+    expect(await saving).toBe(true);
+    expect(pedal.presets[editor.current!].preset.footswitchMasks).toEqual(masks());
+  });
+
+  test('nothing is sent for what is already so, for a module on the other footswitch, or for what is not a module', async () => {
+    const left = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((m) => editor.footswitchHas(0, m))!;
+    const free = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((m) => !editor.footswitchHas(0, m) && !editor.footswitchHas(1, m))!;
+    const sent = pedal.received.length;
+    await editor.assignFootswitch(0, left, true); // already there
+    await editor.assignFootswitch(0, free, false); // already not there
+    expect(editor.canAssignFootswitch(1, left, true)).toBe(false);
+    await editor.assignFootswitch(1, left, true); // on the left one: both at once was never tried on a pedal
+    await editor.assignFootswitch(2, free, true);
+    await editor.assignFootswitch(0, 9, true); // the Clone side of the AMP is not a module of its own
+    await editor.assignFootswitch(0, 1.5, true);
+    expect(pedal.received.length).toBe(sent);
+    expect(editor.notice).toBe('');
+    // removing is always offered, also where the pedal holds a module on both
+    pedal.live.footswitchMasks[1] = (pedal.live.footswitchMasks[1] | (1 << left)) >>> 0;
+    await editor.run_for_test('Reading the live sound', (client) => client.readLive());
+    expect(editor.footswitchHas(0, left) && editor.footswitchHas(1, left)).toBe(true);
+    expect(editor.canAssignFootswitch(1, left, false)).toBe(true);
+    await editor.assignFootswitch(1, left, false);
+    expect(editor.footswitchHas(1, left)).toBe(false);
+  });
+
+  test('an assignment made on the pedal is reported (12 4D) and followed, with nothing sent', async () => {
+    const module = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((m) => !editor.footswitchHas(0, m) && !editor.footswitchHas(1, m))!;
+    const sent = messages().length;
+    pedal.hand.assignFootswitch(1, module, true);
+    await until(() => editor.footswitchHas(1, module), 'the assignment');
+    expect(editor.dirty).toBe(true); // the pedal said 12 45 01 with it
+    expect(editor.log.some((e) => /report: right footswitch: .* assigned/.test(e.text))).toBe(true);
+    pedal.hand.assignFootswitch(1, module, false);
+    await until(() => !editor.footswitchHas(1, module), 'the removal');
+    expect(messages().length).toBe(sent);
+  });
+
+  test('not offered while the pedal is not answering', async () => {
+    const module = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((m) => !editor.footswitchHas(0, m) && !editor.footswitchHas(1, m))!;
+    pedal.faults.goSilent();
+    await editor.assignFootswitch(0, module, true);
+    expect(editor.status).toBe('stopped');
+    const sent = pedal.received.length;
+    await editor.assignFootswitch(1, module, true);
+    expect(pedal.received.length).toBe(sent);
+  });
+});
+
+describe('the global settings are read when their panel opens (SB-026)', () => {
+  test('a setting changed on the pedal by hand is not reported; the read shows it, and writes nothing', async () => {
+    const readAt = editor.settingsReadAt!;
+    expect(readAt).toBeGreaterThan(0);
+    const volume = editor.settings!.values.masterVolume as number;
+    pedal.hand.setSetting(0x0202, volume + 5);
+    await tick(30);
+    expect(editor.settings!.values.masterVolume).toBe(volume); // no report: the editor cannot know
+    const sent = messages().length;
+    await tick(5);
+    await editor.refreshSettings(); // what the settings panel does when it opens
+    expect(messages().slice(sent)).toEqual(['12 10']); // one read
+    expect(editor.settings!.values.masterVolume).toBe(volume + 5);
+    expect(editor.settingsReadAt!).toBeGreaterThan(readAt);
+    expect(persistentSent()).toEqual([]);
+    expect(pedal.received.every((r) => r.kind === 'message' && r.bytes[0] === 0x12)).toBe(true); // reads only, since connecting
+  });
+
+  test('the time of the read is that of the last answer: other traffic does not move it, a disconnect clears it', async () => {
+    const readAt = editor.settingsReadAt;
+    await tick(5);
+    await editor.setModule(0, !editor.moduleOn(0));
+    pedal.hand.setPresetVolume(41);
+    await until(() => editor.live?.volume === 41, 'the report');
+    expect(editor.settingsReadAt).toBe(readAt);
+    await editor.disconnect();
+    expect(editor.settingsReadAt).toBeNull();
+    expect(await editor.connect('simulated')).toBe(true);
+    pedal = editor.simulatedPedal!;
+  });
+});
+
 describe('live edits', () => {
   test('select, module, effect, parameter, sync, chain, volume, tempo', async () => {
     await editor.select(12);
@@ -602,6 +728,10 @@ describe('when the connection misbehaves', () => {
     await editor.setModule(0, !editor.moduleOn(0));
     expect(editor.status).toBe('stopped');
     expect(editor.stopReason).toMatch(/no acknowledgement/);
+    // the log says it once, with the three things to try, in order
+    const said = editor.log.filter((e) => /The pedal does not answer/.test(e.text));
+    expect(said).toHaveLength(1);
+    expect(said[0].text).toMatch(/The editor has stopped sending\. Try in this order: Reconnect; switch the pedal off and on; restart the browser\.$/);
     const sent = pedal.received.length;
     await editor.setVolume(1, true);
     await editor.select(9);

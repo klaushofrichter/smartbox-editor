@@ -176,6 +176,53 @@ describe('when the pedal is unplugged and plugged in again', () => {
     expect(world.messages()).toEqual(READS);
   });
 
+  // SB-025: the rest counts from the moment the editor lost (or closed) the port, not from the port's return
+  test('the rest counts from the unplug: a pedal that was away for longer than the rest is connected to at once', async () => {
+    world.unplug();
+    await tick(REST + 20);
+    world.plug();
+    expect(editor.returningSoon).toBe(false); // nothing left to wait for
+    await until(() => editor.status === 'ready', 'the connection');
+    expect(world.connects).toBe(2);
+    expect(world.messages()).toEqual(READS);
+  });
+
+  test('the rest counts from the unplug: a pedal that is back sooner waits for what is left of it, not for a whole rest', async () => {
+    const rest = 400;
+    editor.portRest = rest;
+    const unplugged = Date.now();
+    world.unplug();
+    await tick(rest * 0.6);
+    world.plug();
+    const plugged = Date.now();
+    expect(editor.returningSoon).toBe(true);
+    await tick(rest * 0.2);
+    expect(world.connects).toBe(1); // still resting
+    await until(() => world.connects === 2, 'the attempt');
+    expect(Date.now() - unplugged).toBeGreaterThanOrEqual(rest - 1);
+    expect(Date.now() - plugged).toBeLessThan(rest * 0.8); // about 0.4 of the rest was left
+    await until(() => editor.status === 'ready', 'the connection');
+  });
+
+  test('Reconnect closes the port itself, so it rests in full from that moment', async () => {
+    const rest = 300;
+    editor.portRest = rest;
+    world.silent = true;
+    world.unplug();
+    await tick(rest + 20);
+    world.plug();
+    await until(() => editor.status === 'stopped', 'the calm banner');
+    world.silent = false;
+    const asked = Date.now();
+    const reconnecting = editor.reconnect();
+    await tick(rest * 0.5);
+    expect(world.connects).toBe(2); // the port is left alone
+    expect(editor.connectingNote).toMatch(/Leaving the MIDI port closed/);
+    expect(await reconnecting).toBe(true);
+    expect(Date.now() - asked).toBeGreaterThanOrEqual(rest - 1);
+    expect(world.connects).toBe(3);
+  });
+
   test('a write that was under way is not repeated after the reconnect', async () => {
     const volume = editor.live!.volume;
     // a slider being dragged: one write in flight, the next value waiting behind it
