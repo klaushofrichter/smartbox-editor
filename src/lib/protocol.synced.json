@@ -1,0 +1,32 @@
+{
+  "note": "Copied by scripts/sync-protocol.mjs. Do not edit these files here: change the library, then sync again.",
+  "source": "the lib/ folder of the Smart Box research repository (private)",
+  "commit": "e49f974ccdc45e1787a4550879faf5421e053145",
+  "committed": "2026-12-11T03:32:40+00:00",
+  "files": {
+    "README.md": "852abe4452233899273bf538532e8587f0869e43c210f2ac2e81a190207606ba",
+    "bytes.js": "5ac5350500b0ef7dadeddab2d7e4a6ba2f02a429fb553720927b7584cb524739",
+    "catalog.js": "419f6f644ae3e95d02e9b0abeec546089a0027f101fa6a9518680db056cea802",
+    "client.js": "63bcc3ccf79a8e5bb70c19fbe6cfb5c36772ce1b8c9dfc1c1d0ad2b1c9b77e73",
+    "client.test.js": "a642974fff462d9f5d55a61a4cb2f4fe985f5c344c76f490ed672c26ad0e61dc",
+    "constants.js": "865b42498d3d1f5d530bfc551ddd8652b6a8ff50e96e0004c7b93d424f5de562",
+    "framing.js": "9f2ccd41eceaadf4b167b59888ca1a2a28db9a811a03b59a64ddeac36562a414",
+    "framing.test.js": "9706e33bc93ca6b6490dad9f91bb38bad54f9e63d6da06f35492f1661c87c3a8",
+    "guard.js": "1df100e3103a31ed674cc5b23c7c330a32d905e825026774f7cd85586487cd20",
+    "guard.test.js": "3d72db0c1e6fba0494e6193e35e62846baeaf74befe4b98495ead8f563fb6655",
+    "index.js": "4af5fbedb36d810759ce7841f7bd1699008b2685fa8e858a36805b8181ce5b70",
+    "messages.js": "939689cf84b247727603c9045d61164b854267f8b2e8e51ecd651904e2260e95",
+    "messages.test.js": "97fe9cbae5e8564929abca14f9fdcec3ca9542b4d1b2da88c3503e33572b66b6",
+    "never.js": "e9ff6b709f6e597697bdebe53c25872eb31fa35caa9c9b21b740510d457cc95f",
+    "package.json": "6c8279979617e4fd21a41f27f1e7ee1693767f3fbc987fc9ceb42475889222b5",
+    "sim/encode.js": "526a533383000aacd64000260a149797c9c1e4e574c1dd1c3741446aabbb4908",
+    "sim/pedal.js": "6ab2e442f837b80a5a47c6a64e2066ca7913b0bb3e789d6c2fb5055c27d27db4",
+    "sim/pedal.test.js": "4ba0ef18c87d1ae3eed7493fac64a904e769572e902a927f286f40982b263a81",
+    "standalone.test.js": "f065c9c0b04286461b501bdfb0c636870690d1298368b5595f093c904a79c083",
+    "testkit/clock.js": "1786040d17ea79337b79476ac24e1057440a6898c3957e58d2ce6e2322788b31",
+    "testkit/fixtures.js": "edf4c6dc1ded927b5767d7ec0b7cf80aa30d8a5a7181ed6536e00eebc49594ad",
+    "testkit/rig.js": "19c639883352dfdce21bffc3b75c1ec45c51a74c6362151b44f5e80be140cbc7",
+    "webmidi.js": "f3aae4011ba7401669b2e1fd6df4ce1d8656bd120761f1c4c3c28b0fe6560b57",
+    "webmidi.test.js": "b6369b05c2d472bf22a8c639811b95204c4a12f9c4c724c76611af1c9ed0adda"
+  }
+}
