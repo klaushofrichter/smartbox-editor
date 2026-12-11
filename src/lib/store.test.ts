@@ -10,14 +10,15 @@ import { demoName } from './demo';
 import { Editor, type Question } from './store.svelte';
 
 const FAST = { read: 80, ack: 80, retryDelay: 10, lateAck: 10, storeSettle: 5, controlChange: 1, follow: 5 };
-/** Opcodes that overwrite stored data: settings (11 11, 11 16, 11 17), save (11 4A), rename (11 4C). */
-const PERSISTENT = new Set(['11 11', '11 16', '11 17', '11 4A', '11 4C']);
+/** Opcodes that overwrite stored data: settings (11 11, 11 16, 11 17), save (11 4A), copy (11 4B), rename (11 4C). */
+const PERSISTENT = new Set(['11 11', '11 16', '11 17', '11 4A', '11 4B', '11 4C']);
 
 let editor: Editor;
 let pedal: SimulatedPedal;
 
 const messages = () => pedal.received.filter((r) => r.kind === 'message').map((r) => hexBytes(r.bytes.slice(0, 2)));
 const persistentSent = () => messages().filter((op) => PERSISTENT.has(op));
+const controlChanges = () => pedal.received.filter((r) => r.kind === 'control-change').map((r) => r.bytes.slice(1).join(' '));
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(condition: () => unknown, what: string) {
   for (let i = 0; i < 400; i++) {
@@ -221,8 +222,42 @@ describe('live edits', () => {
     await editor.setDrumPlaying(true);
     await editor.setDrumRhythm(7);
     await editor.setDrumVolume(36);
-    expect(editor.unreported).toEqual({ tunerOpen: true, looperOpen: true, drums: { editorOpen: true, playing: true, rhythm: 7, volume: 36 } });
+    expect(editor.unreported).toEqual({
+      tunerOpen: true, looperOpen: true, drums: { editorOpen: true, playing: true, rhythm: 7, volume: 36 },
+      looper: { lastSent: null, recordVolume: null, playVolume: null, placement: null },
+    });
     expect([pedal.tunerOpen, pedal.looperOpen, pedal.drums]).toEqual([true, true, { editorOpen: true, playing: true, rhythm: 7, volume: 36 }]);
+  });
+
+  test('drum rhythm and volume are sent without opening the drum editor, and do not start the drums', async () => {
+    await editor.setDrumRhythm(7);
+    await editor.setDrumVolume(40);
+    expect(controlChanges()).toEqual(['94 7', '95 40']);
+    expect(pedal.drums).toEqual({ editorOpen: false, playing: false, rhythm: 7, volume: 40 });
+    expect(editor.unreported.drums).toEqual({ editorOpen: null, playing: null, rhythm: 7, volume: 40 });
+  });
+
+  test('the looper: record, play, stop, volumes and placement are sent as control changes and kept as last sent', async () => {
+    expect(editor.unreported.looper).toEqual({ lastSent: null, recordVolume: null, playVolume: null, placement: null });
+    expect([editor.looperRecordVolume, editor.looperPlayVolume]).toEqual([null, null]);
+    await editor.setLooperRecordVolume(80);
+    await editor.setLooperPlayVolume(90);
+    await editor.setLooperPlacement('pre');
+    await editor.looperRecord();
+    expect([editor.unreported.looper.lastSent, pedal.looper.state]).toEqual(['record', 'recording']);
+    await editor.looperPlay();
+    expect([editor.unreported.looper.lastSent, pedal.looper.state]).toEqual(['play', 'playing']);
+    await editor.looperStop();
+    expect([editor.unreported.looper.lastSent, pedal.looper.state]).toEqual(['stop', 'stopped']);
+    expect(controlChanges()).toEqual(['65 80', '66 90', '67 127', '60 127', '62 127', '62 0']);
+    expect(editor.unreported.looper).toEqual({ lastSent: 'stop', recordVolume: 80, playVolume: 90, placement: 'pre' });
+    expect(pedal.looper).toEqual({ state: 'stopped', recordVolume: 80, playVolume: 90, placement: 'pre' });
+    // what happens on the pedal stays unseen: the editor keeps what it sent and claims nothing else
+    pedal.hand.setLooperState({ state: 'playing', playVolume: 5 });
+    await tick(30);
+    expect(editor.unreported.looper).toEqual({ lastSent: 'stop', recordVolume: 80, playVolume: 90, placement: 'pre' });
+    expect(editor.dirty).toBeNull(); // the looper is not part of a preset
+    expect(messages()).toEqual(['12 43', '12 41', '12 43', '12 10', '12 40']);
   });
 
   test('two taps make the pedal report a tempo', async () => {
@@ -246,6 +281,53 @@ describe('unsaved changes', () => {
     await again;
     expect(editor.current).toBe(5);
     expect(editor.dirty).toBe(false);
+  });
+
+  test('known only when known: not at connect, yes after a change made here, no after select and save (SB-020)', async () => {
+    expect(editor.dirty).toBeNull();
+    // a preset that already carries the pedal's edit mark: the pedal says nothing more when it is changed again
+    pedal.dirty = true;
+    pedal.live.volume = 33;
+    await editor.setVolume(34, true);
+    expect(messages()).toContain('11 42');
+    expect(editor.dirty).toBe(true);
+    const selecting = editor.select(0);
+    (await question('discard')).answer(true);
+    await selecting;
+    expect(editor.dirty).toBe(false);
+    // on a clean preset the pedal says so itself (12 45 01), and a save clears it (12 45 00)
+    await editor.setModule(8, !editor.moduleOn(8));
+    expect(editor.dirty).toBe(true);
+    const saving = editor.save();
+    (await question('save')).answer({ name: 'Kept' });
+    expect(await saving).toBe(true);
+    expect(editor.dirty).toBe(false);
+  });
+
+  test('not known at connect: comparing with the stored preset settles it, either way', async () => {
+    expect(editor.dirty).toBeNull();
+    expect(await editor.unsavedChanges()).toEqual([]);
+    expect(editor.dirty).toBe(false);
+    await editor.disconnect();
+    expect(await editor.connect('simulated')).toBe(true);
+    pedal = editor.simulatedPedal!;
+    // changed by hand before the editor connected: the pedal does not say so at connect
+    pedal.dirty = true;
+    pedal.live.volume = 12;
+    expect(editor.dirty).toBeNull();
+    const rows = await editor.unsavedChanges();
+    expect(rows?.map((r) => r.setting)).toEqual(['Volume']);
+    expect(editor.dirty).toBe(true);
+    // the pedal's own word ends what the editor worked out
+    pedal.hand.selectPreset(4);
+    await until(() => editor.current === 4, 'the preset change');
+    expect(editor.dirty).toBe(false);
+  });
+
+  test('choosing the effect a module already has sends nothing and marks nothing', async () => {
+    await editor.setEffect(3, editor.live!.effects[3]);
+    expect(messages()).not.toContain('11 47');
+    expect(editor.dirty).toBeNull();
   });
 
   test('the differences between the stored preset and the sound now', async () => {
@@ -299,6 +381,91 @@ describe('writes that overwrite stored data wait for the dialog', () => {
     expect(editor.names[0]).toBe('Renamed');
   });
 
+  test('copy: nothing is sent on cancel; on yes the stored preset is copied, the names are read again, and the live sound stays', async () => {
+    await editor.select(83);
+    const live = JSON.stringify(editor.live);
+    const cancelled = editor.copy(50);
+    const q = await question('copy');
+    expect([q.source, q.label, q.name, q.unsaved, q.current]).toEqual([50, 'F01', demoName(50), false, 83]);
+    expect(q.names).toHaveLength(100);
+    q.answer(null);
+    expect(await cancelled).toBe(false);
+    expect(persistentSent()).toEqual([]);
+
+    const before = messages().length;
+    const copying = editor.copy(50);
+    (await question('copy')).answer({ destination: 49 });
+    expect(await copying).toBe(true);
+    // the copy, then reads only: both stored presets, the names (the pedal sends no report for them), the current preset
+    expect(messages().slice(before)).toEqual(['11 4B', '12 4F', '12 4F', '12 40', '12 43']);
+    expect(pedal.presets[49]).toEqual(pedal.presets[50]);
+    expect(editor.names[49]).toBe(demoName(50));
+    expect([editor.current, pedal.current, JSON.stringify(editor.live), editor.dirty, editor.notice]).toEqual([83, 83, live, false, '']);
+    expect(editor.log.at(-1)!.text).toBe('Copied F01 onto P50; the preset names were read again.');
+  });
+
+  test('copy: only onto a user preset, never onto itself, and only while connected', async () => {
+    for (const destination of [50, 99, -1, 7, 1.5, Number.NaN]) {
+      const copying = editor.copy(7);
+      (await question('copy')).answer({ destination });
+      expect(await copying, String(destination)).toBe(false);
+    }
+    expect(await editor.copy(100)).toBe(false);
+    expect(await editor.copy(-1)).toBe(false);
+    expect(editor.question).toBeNull();
+    expect(persistentSent()).toEqual([]);
+  });
+
+  test('copy onto the current preset: the editor says the live sound is unchanged and selects nothing by itself', async () => {
+    await editor.setVolume(11, true);
+    const before = messages().length;
+    const copying = editor.copy(60);
+    const q = await question('copy');
+    expect(q.current).toBe(0);
+    q.answer({ destination: 0 });
+    expect(await copying).toBe(true);
+    expect(messages().slice(before)).toEqual(['11 4B', '12 4F', '12 4F', '12 40', '12 43', '12 43', '12 41', '12 43']);
+    expect(messages().slice(before)).not.toContain('11 43');
+    expect(editor.notice).toBe('F11 was copied onto P01. P01 is the current preset, and the pedal still plays the sound it had: a copy changes what is stored, not the live sound. Select P01 again to hear the copy; that discards the sound playing now.');
+    expect([editor.current, editor.live!.volume, pedal.live.volume, editor.dirty]).toEqual([0, 11, 11, true]);
+    expect(editor.names[0]).toBe(demoName(60));
+    // selecting it again is the user's step, asked about like any switch away from unsaved changes
+    const selecting = editor.select(0);
+    (await question('discard')).answer(true);
+    await selecting;
+    expect(editor.live!.volume).toBe(pedal.presets[60].preset.volume);
+    expect(editor.dirty).toBe(false);
+  });
+
+  test('copy with unsaved changes on the source: the dialog is told that they are not part of the copy', async () => {
+    await editor.setVolume(11, true);
+    const copying = editor.copy(0);
+    const q = await question('copy');
+    expect(q.unsaved).toBe(true);
+    q.answer({ destination: 1 });
+    expect(await copying).toBe(true);
+    expect(pedal.presets[1].preset.volume).not.toBe(11);
+    expect(editor.dirty).toBe(true);
+  });
+
+  test('deleting the loop: nothing is sent on cancel, the control change on yes', async () => {
+    await editor.looperRecord();
+    await editor.looperPlay();
+    await editor.looperStop();
+    const cancelled = editor.deleteLoop();
+    (await question('deleteLoop')).answer(null);
+    expect(await cancelled).toBe(false);
+    expect(controlChanges()).toEqual(['60 127', '62 127', '62 0']);
+    expect([pedal.looper.state, editor.unreported.looper.lastSent]).toEqual(['stopped', 'stop']);
+
+    const deleting = editor.deleteLoop();
+    (await question('deleteLoop')).answer(true);
+    expect(await deleting).toBe(true);
+    expect(controlChanges()).toEqual(['60 127', '62 127', '62 0', '64 127']);
+    expect([pedal.looper.state, editor.unreported.looper.lastSent]).toEqual(['empty', 'delete']);
+    expect(persistentSent()).toEqual([]);
+  });
+
   test('factory presets are neither saved nor renamed', async () => {
     await editor.select(60);
     expect(editor.storable).toBe(false);
@@ -341,6 +508,7 @@ describe('writes that overwrite stored data wait for the dialog', () => {
   });
 
   test('the confirm flag appears in the store only, after a question', () => {
+    const METHODS = ['async save()', 'async rename()', 'async copy(', 'async deleteLoop()', 'async writeSettings('];
     const files: string[] = [];
     (function walk(dir: string) {
       for (const entry of readdirSync(dir)) {
@@ -362,15 +530,15 @@ describe('writes that overwrite stored data wait for the dialog', () => {
         expect(confirms, file).toEqual([]);
         continue;
       }
-      expect(confirms).toHaveLength(5);
-      // each of the three methods that carry the flag asks first and returns on "no" before it reaches the flag
-      for (const method of ['async save()', 'async rename()', 'async writeSettings(']) {
+      expect(confirms).toHaveLength(7);
+      // each of the five methods that carry the flag asks first and returns on "no" before it reaches the flag
+      for (const method of METHODS) {
         const body = text.slice(text.indexOf(method), text.indexOf('\n  }\n', text.indexOf(method)));
         expect(body.indexOf('await this.ask<'), method).toBeGreaterThan(0);
         expect(body.indexOf('confirm: true'), method).toBeGreaterThan(body.indexOf('await this.ask<'));
         expect(body.slice(body.indexOf('await this.ask<'), body.indexOf('confirm: true')), method).toMatch(/if \(!(answer|ok)\b[^\n]*\) return false;/);
       }
-      const outside = ['async save()', 'async rename()', 'async writeSettings('].reduce((rest, method) => {
+      const outside = METHODS.reduce((rest, method) => {
         const start = rest.indexOf(method);
         return rest.slice(0, start) + rest.slice(rest.indexOf('\n  }\n', start));
       }, text);

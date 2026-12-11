@@ -11,18 +11,24 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
   `untestedOnHardware`.
 - `src/lib/protocol/` is a copy. Do not edit it: change the library in the research repository, then
   `node scripts/sync-protocol.mjs <checkout>`. `npm test` fails when the copy differs from `src/lib/protocol.synced.json`.
-- What overwrites stored data (save, rename, global settings) asks the user first in a dialog, every time, and only
-  its yes passes `confirm`. The `confirm: true` calls live in `src/lib/store.svelte.ts` only; `store.test.ts` checks it.
+- What overwrites stored data (save, rename, copy, global settings) asks the user first in a dialog, every time, and
+  only its yes passes `confirm`. Deleting the looper's loop asks the same way (SB-018). The `confirm: true` calls
+  live in `src/lib/store.svelte.ts` only; `store.test.ts` checks it.
+- A copy leaves the pedal's live sound alone. The editor never selects a preset by itself after one (SB-019).
 - Connecting does the four reads and nothing else, whoever starts it. The first connection needs a click (the
   browser asks for MIDI there); after that the editor connects by itself when the page opens or the pedal is plugged
   in, like ge150pro-editor (SB-015): at most once per plugging-in, never before the port's six-second rest, never
   into a pedal that went silent while plugged in, and a lost connection sends nothing more. Keep it that way: no
   timer that retries. Every write is caused by a user action.
-- Not in the app, until a decision says otherwise: copy, import, IR or Clone upload, saving or renaming a preset that
-  is not current, restoring a backup.
-- From a browser, receiving and the four reads of a connection are verified on the pedal (SB-014); writes from a
-  browser are not. When that changes, update `src/lib/hardware.ts` (the "Hardware status" in About), the README and
-  a decision.
+- Not in the app, until a decision says otherwise: import, IR or Clone upload, saving or renaming a preset that is
+  not current, restoring a backup.
+- From a browser, on a pedal (SB-017): connecting, following the pedal, the self-test's reads, and the writes
+  `11 42`, `11 43`, `11 47`, `11 48`, `11 49`, `11 4A`, `11 4C` are verified, with the tuner, looper-screen and drum
+  buttons. Simulator only so far: copy, the looper controls, chain order, footswitch assignment, global settings and
+  backups from the editor, connecting by itself. When that changes, update `src/lib/hardware.ts` (the "Hardware
+  status" in About), the README and a decision.
+- What the pedal never reports (tuner, looper, drums) is shown as "last sent", never as the pedal's state (SB-008,
+  SB-018). Unsaved changes are shown only when known (SB-020).
 - The library refuses a parameter number the current effect does not have and a value outside its range, with no
   opt-in (SB-014). Offer only what the catalogue lists for the effect the module has now.
 

@@ -1,7 +1,7 @@
-// What overwrites stored data: saving and renaming the current preset, and the global settings. Each asks first,
-// and nothing of the kind reaches the pedal before the dialog's yes.
+// What overwrites stored data: saving and renaming the current preset, copying onto a user preset, and the global
+// settings. Each asks first, and nothing of the kind reaches the pedal before the dialog's yes.
 import type { Page } from '@playwright/test';
-import { PERSISTENT, connect, currentPreset, expect, presetButton, receivedOpcodes, test } from './helpers';
+import { PERSISTENT, connect, copyButton, currentPreset, expect, presetButton, receivedOpcodes, test } from './helpers';
 
 const persistent = async (page: Page) => (await receivedOpcodes(page)).filter((op) => PERSISTENT.includes(op));
 const stored = (page: Page, index: number) => page.evaluate((i) => window.__pedal!.sim.presets[i], index);
@@ -52,6 +52,9 @@ test('save: the dialog shows what changed; cancel sends nothing, yes stores the 
   // the factory preset of the same number is untouched
   expect((await stored(page, 56)).name).toBe('Slow Glass');
   await expect(page.getByTestId('banner')).toContainText('P07 · Evening');
+  // saved: no unsaved changes, and so nothing to review or compare (SB-020)
+  await expect(page.getByRole('button', { name: 'Review unsaved changes' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Compare with the stored preset' })).toHaveCount(0);
 });
 
 test('save from the review of unsaved changes', async ({ page }) => {
@@ -66,6 +69,101 @@ test('save from the review of unsaved changes', async ({ page }) => {
   await expect(dialog).toBeHidden();
   await expect(currentPreset(page)).toHaveText('P01 Warm Glass');
   expect(await persistent(page)).toEqual(['11 4A']);
+});
+
+test('copy: the dialog names source and destination and warns; nothing is sent without its yes', async ({ page }) => {
+  await connect(page, { current: 83 });
+  const before = await receivedOpcodes(page);
+  const dialog = page.getByRole('dialog', { name: 'Copy F01 to…' });
+  const confirm = dialog.getByRole('button', { name: /^Copy/ }).last();
+
+  await copyButton(page, 'F01').click();
+  await expect(dialog).toContainText('Copies preset F01 Warm Glass as it is stored on the pedal, with its name, onto a user preset.');
+  await expect(dialog).toContainText('The preset you choose is overwritten on the pedal');
+  // no destination is chosen for the user, and without one there is nothing to say yes to
+  await expect(dialog.getByLabel('Copy onto')).toHaveValue('');
+  await expect(confirm).toBeDisabled();
+  // only user presets are offered
+  await expect(dialog.getByLabel('Copy onto').locator('option:not([disabled])')).toHaveCount(50);
+  await expect(dialog.getByLabel('Copy onto').locator('option', { hasText: /^F\d\d/ })).toHaveCount(0);
+  await dialog.getByLabel('Copy onto').selectOption({ label: 'P50 Deep Cloud' });
+  await expect(dialog.getByTestId('copy-warning')).toContainText('This overwrites preset P50 Deep Cloud on the pedal with F01 Warm Glass.');
+  await expect(dialog.getByTestId('copy-warning')).toContainText('cannot be brought back from here');
+  await expect(confirm).toHaveText('Copy F01 onto P50');
+  // the dialog is open with everything chosen: only the reads of the connection went out
+  expect(await receivedOpcodes(page)).toEqual(before);
+
+  // Cancel, the close button and Escape send nothing
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  for (const leave of ['Close', 'Escape']) {
+    await copyButton(page, 'F01').click();
+    await dialog.getByLabel('Copy onto').selectOption({ label: 'P50 Deep Cloud' });
+    if (leave === 'Escape') await page.keyboard.press('Escape');
+    else await dialog.getByRole('button', { name: leave }).click();
+    await expect(dialog).toBeHidden();
+  }
+  // "Back up first" copies nothing and opens the backups
+  await copyButton(page, 'F01').click();
+  await dialog.getByLabel('Copy onto').selectOption({ label: 'P50 Deep Cloud' });
+  await dialog.getByRole('button', { name: 'Back up first' }).click();
+  await expect(dialog).toBeHidden();
+  const backups = page.getByRole('dialog', { name: 'Backups' });
+  await expect(backups.getByRole('button', { name: 'Back up the pedal now' })).toBeVisible();
+  expect(await receivedOpcodes(page)).toEqual(before);
+  expect((await stored(page, 49)).name).toBe('Deep Cloud');
+  await backups.getByRole('button', { name: 'Close' }).click();
+
+  // the yes: one copy, then reads; the list shows the new name although the pedal reported nothing
+  const source = await stored(page, 50);
+  await copyButton(page, 'F01').click();
+  await dialog.getByLabel('Copy onto').selectOption({ label: 'P50 Deep Cloud' });
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  await expect(presetButton(page, 'P50')).toContainText('Warm Glass');
+  expect((await receivedOpcodes(page)).slice(before.length)).toEqual(['11 4B', '12 4F', '12 4F', '12 40', '12 43']);
+  expect(await stored(page, 49)).toEqual(source);
+  // the pedal's current preset and live sound are as before, and the editor says nothing else
+  await expect(currentPreset(page)).toHaveText('F34 Dark River');
+  expect(await page.evaluate(() => window.__pedal!.sim.current)).toBe(83);
+  await expect(page.getByTestId('notice')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  await expect(page.getByRole('log')).toContainText('Copied F01 onto P50; the preset names were read again.');
+});
+
+test('copy onto the current preset: the live sound stays, the editor says so and does not select the preset again', async ({ page }) => {
+  await connect(page, { current: 2 });
+  await page.getByRole('button', { name: 'Increase Preset volume' }).click();
+  await expect(currentPreset(page)).toHaveText('P03 Blue Glass*(unsaved changes)');
+  const volume = await page.evaluate(() => window.__pedal!.sim.live.volume);
+
+  // the source has unsaved changes: they are not copied
+  await copyButton(page, 'P03').click();
+  const own = page.getByRole('dialog', { name: 'Copy P03 to…' });
+  await expect(own).toContainText('The unsaved changes you hear now are not part of the copy');
+  await expect(own.getByLabel('Copy onto').locator('option', { hasText: 'P03' })).toHaveCount(0); // not onto itself
+  await own.getByRole('button', { name: 'Cancel' }).click();
+
+  await copyButton(page, 'F11').click();
+  const dialog = page.getByRole('dialog', { name: 'Copy F11 to…' });
+  await dialog.getByLabel('Copy onto').selectOption({ label: 'P03 Blue Glass' });
+  await expect(dialog.getByTestId('copy-warning')).toContainText('P03 is the current preset: the pedal keeps playing the sound it has until you select P03 again.');
+  await dialog.getByRole('button', { name: 'Copy F11 onto P03' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('notice')).toContainText('F11 was copied onto P03. P03 is the current preset, and the pedal still plays the sound it had');
+  await expect(page.getByTestId('notice')).toContainText('Select P03 again to hear the copy');
+  await expect(currentPreset(page)).toContainText('P03 Warm Brick');
+  await expect(currentPreset(page)).toContainText('*');
+  expect(await persistent(page)).toEqual(['11 4B']);
+  expect(await receivedOpcodes(page)).not.toContain('11 43');
+  expect(await page.evaluate(() => [window.__pedal!.sim.current, window.__pedal!.sim.live.volume])).toEqual([2, volume]);
+
+  // selecting it again is the user's step, and is asked about because it discards the sound playing now
+  await presetButton(page, 'P03').click();
+  await page.getByRole('dialog', { name: 'Unsaved changes' }).getByRole('button', { name: 'Discard and reload' }).click();
+  await expect(currentPreset(page)).toHaveText('P03 Warm Brick');
+  const copied = await stored(page, 60);
+  expect(await page.evaluate(() => window.__pedal!.sim.live.volume)).toBe(copied.preset.volume);
 });
 
 test('rename: cancel sends nothing, yes stores the name and leaves the sound alone', async ({ page }) => {

@@ -36,7 +36,8 @@ that acts on them.
   first connection, and connecting still does the four reads only.* (3) After that it follows the pedal's reports, and every write is caused by a user action. (4) What
   overwrites stored data (save, rename, global settings) asks first in a dialog that names what is overwritten, and
   only its yes passes the library's `confirm` flag. (5) Not in the app: copy, import, IR and Clone upload, saving or
-  renaming a preset that is not the current one, restoring a backup. (6) About shows a "Hardware status": what is
+  renaming a preset that is not the current one, restoring a backup. *Copy is in the app since SB-019, behind the
+  same kind of dialog; the rest of the list stands.* (6) About shows a "Hardware status": what is
   verified on a pedal and what only against the simulated pedal.
 - **SB-006 · 2026-12-11 · Claude** — Every persistent write is confirmed, each time; there is no "don't ask again"
   and no once-per-session confirmation. Global settings are collected in the settings panel and written together
@@ -51,6 +52,7 @@ that acts on them.
 - **SB-008 · 2026-12-11 · Claude** — Tuner, looper screen and drum machine are switched by control change; the pedal
   never reports their state, so the editor shows "last sent" and marks the panel "State not reported by the pedal".
   Drum rhythm and volume are offered once the editor has opened the drum editor, as they were verified that way.
+  *The last sentence is superseded by SB-022; the looper's own controls are SB-018.*
 - **SB-009 · 2026-12-11 · Claude** — Unsaved changes: the pedal says so only when something changes (`12 45`), not
   at connect, so the mark appears with the first change the editor sees. The differences are computed on request by
   reading the stored preset (a read) and comparing it with the live buffer; the save dialog shows them first.
@@ -168,3 +170,65 @@ that acts on them.
   the start page.
   (8) A parameter the catalogue knew by number only would be shown as "Parameter n" with the pedal's value and not
   be changed; none is left since the names were added, the code keeps the case.
+- **SB-017 · 2026-12-11 · Claude** — Hardware status after the first run of the published editor on a pedal
+  (11 December 2026, firmware V1.0.5, editor version 2026.12.10.2 in Chrome on a Mac; the research repository's test
+  plan and its specification, sections 2 and 14). All six steps passed: connecting sent the reads of a connection
+  and nothing else; the editor followed a footswitch and a preset change made on the pedal; the self-test's reads
+  passed; preset volume and a module were written and read back; with the catalogue an effect and a parameter were
+  changed; save and rename went through the dialogs on one user preset and were put back, after which all stored
+  presets equalled the backup. So reading and these writes are **verified from a browser**: `11 42`, `11 43`,
+  `11 47`, `11 48`, `11 49`, `11 4A`, `11 4C`, and the tuner, looper-screen, drum-editor and drum Play/Stop buttons.
+  **Still simulator only**, and said so in About, the README and `CLAUDE.md`: a parameter knob turned by hand with
+  the editor connected, backups from the editor, global settings from the editor, chain order (`11 44`) and
+  footswitch assignment (`11 4D`) from the editor, copy and the looper controls from the editor (SB-018, SB-019),
+  and connecting by itself after a replug (SB-015). SB-005's safeguards all stay.
+- **SB-018 · 2026-12-11 · Claude** — A looper panel. The research session sent the looper's control changes to the
+  pedal and saw each on its display (specification section 2): record volume and play volume (0–100), placement
+  (Pre or Post), record on an empty looper, play (which ends a recording and plays the loop), stop, and delete on a
+  stopped loop. The pedal reports none of them and no read shows the looper. So: (1) the panel offers exactly these,
+  through the library, which allows only the values that were sent; (2) every line shows "last sent", as SB-008
+  does, and the panel says plainly that the editor cannot see the looper: what was last sent is not the looper's
+  state, since a footswitch changes it unseen; the editor therefore shows no "recording" or "playing" state of its
+  own; (3) **Delete the loop asks first**, in a dialog, every time. It is not a write to stored data, but the
+  recording cannot be brought back; the library asks for the same confirmation, and that call is in the store with
+  the others; (4) the hint says what was tried and with the looper screen open, because nothing is known about
+  these commands from the main screen, or about record with a loop already there.
+- **SB-019 · 2026-12-11 · Claude** — Copying a preset. Verified on the pedal by the research session (specification
+  section 9): `11 4B` copies a stored preset onto a user preset, name included; the pedal answers with the
+  acknowledgement only and sends no "names changed" report although the name changes; its live sound and current
+  preset stay as they were. So: (1) every row of the preset list has **Copy to…**; the source may be any preset, the
+  destination a user preset other than the source, chosen in the dialog with none preselected; (2) the dialog names
+  source and destination, warns that the destination's sound and name are overwritten, and offers **Back up first**,
+  which copies nothing and opens Backups; only its yes passes `confirm` (SB-006); (3) afterwards the library reads
+  both stored presets and the names itself, so the list is current without a report from the pedal; (4) what is
+  copied is the stored preset: with unsaved changes on the source the dialog says they are not part of the copy;
+  (5) **when the destination is the current preset the editor does not select it again by itself.** The
+  specification documents selecting the current preset as a reload that discards unsaved changes, not as a step of
+  copying, and a copy is documented to leave the live sound alone: reselecting would change what is heard, and throw
+  away unsaved changes, without the user asking. The editor says that the pedal still plays the sound it had and
+  that selecting the preset again loads the copy, and marks the preset as differing from what is stored (SB-020).
+  The library does not assume either: it reads the live sound after such a copy, because that case was tried on the
+  simulated pedal only.
+- **SB-020 · 2026-12-11 · Claude** — Unsaved changes are shown only when known; this refines SB-009. On the pedal,
+  "Review unsaved changes" was offered right after a preset was selected, when there were none. The pedal says
+  whether a preset has unsaved changes only when that changes (`12 45`), and stays silent when a change is made to a
+  preset that already had some (seen in the same run: no `12 45 01` after the editor's writes, because the preset
+  carried the mark from an edit by hand). The editor now keeps three states. *Known to have changes*: after
+  `12 45 01`, after a change made from the editor (if the pedal then says nothing, the preset already had changes),
+  after a comparison that found differences, and after a copy onto the current preset: the mark and **Review
+  unsaved changes**. *Known to have none*: after `12 45 00`, after a preset was selected (from the editor or on the
+  pedal), after a save, after a comparison that found none: no mark and no button. *Not known*: from connecting
+  until one of these happens: no mark, and the button reads **Compare with the stored preset**, which is the same
+  read-only comparison under the name of what it does; its result settles the state. Switching presets asks first
+  only when changes are known, as before.
+- **SB-021 · 2026-12-11 · Claude** — A catalogue file loaded or removed in About applies at once. On the pedal, the
+  file was only used after disconnecting and connecting again. The editor now chooses the catalogue again as a
+  connection does, hands it to the library's client and draws with it. For a connected pedal nothing is sent: the
+  live sound already holds the effect numbers and values, and the catalogue only names them and sets what may be
+  sent. The demo's simulated pedal is made from its catalogue, so the demo starts anew instead. SB-004 holds
+  unchanged: a file marked as invented is never used with a real pedal.
+- **SB-022 · 2026-12-11 · Claude** — Drum rhythm and volume no longer wait for the drum editor; this supersedes the
+  last sentence of SB-008. The research session sent both to the pedal from its main screen: they took effect, as
+  the drum editor showed when it was opened, and neither started the drums (specification section 2). Turning the
+  master volume on the pedal by hand sends no report either, so the settings panel's "read again" stays the way to
+  see it.

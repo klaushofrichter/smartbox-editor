@@ -2,10 +2,10 @@
 // again when the pedal is plugged in, never in a fast loop, and always with the four reads only. The browser's MIDI
 // is replaced by a simulated pedal behind the editor's `midi` hooks; the browser tests (e2e/connect.spec.ts) run the
 // real WebMIDI code path.
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { hexBytes } from './protocol/index.js';
 import type { SimulatedPedal } from './protocol/sim/pedal.js';
-import { loadShipped } from './catalog';
+import { DEMO_CATALOG, loadShipped } from './catalog';
 import { connectSimulated, type ConnectOptions, type Connection } from './device';
 import { Editor } from './store.svelte';
 
@@ -275,5 +275,73 @@ describe('when the pedal is unplugged and plugged in again', () => {
     await editor.disconnect();
     expect(await editor.start()).toBe(true); // leaving the demo is like opening the page
     expect(editor.kind).toBe('usb');
+  });
+});
+
+describe('a catalogue file loaded or removed while a pedal is connected (SB-021)', () => {
+  const kept = new Map<string, string>();
+  beforeEach(() => {
+    kept.clear();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** The invented catalogue as a visitor's own file: not marked as invented. */
+  const ownFile = () => JSON.stringify({ ...DEMO_CATALOG, invented: undefined, title: 'My catalogue' });
+  const invented = DEMO_CATALOG.modules[3].effects[0];
+
+  test('it applies at once to the connection there is: no reconnect, and nothing is sent', async () => {
+    expect(await editor.start()).toBe(true);
+    expect(editor.catalogOrigin).toBe('public');
+    const client = editor.client!;
+    const index = editor.index;
+    expect(client.catalog!.effect(3, invented.id)).toBeFalsy();
+    const received = world.pedals[0].received.length;
+
+    await editor.loadCatalogFile(ownFile());
+    expect([editor.catalogOrigin, editor.catalog?.title, editor.status]).toEqual(['user', 'My catalogue', 'ready']);
+    // the screen draws from the new catalogue, and the library checks effects and ranges against it
+    expect(editor.index).not.toBe(index);
+    expect(editor.index!.effect(3, invented.id)?.name).toBe(invented.name);
+    expect(editor.client).toBe(client);
+    expect(client.catalog!.effect(3, invented.id)).toBeTruthy();
+    expect(editor.log.at(-1)!.text).toBe('Effect catalogue: My catalogue, in use from now on.');
+
+    await editor.removeCatalogFile();
+    expect([editor.catalogOrigin, editor.status]).toEqual(['public', 'ready']);
+    expect(editor.catalog).toBe((await loadShipped()).catalog);
+    expect(client.catalog!.effect(3, invented.id)).toBeFalsy();
+    expect([world.connects, world.pedals[0].received.length]).toEqual([1, received]);
+  });
+
+  test('a file marked as invented is kept but still never used with a real pedal (SB-004)', async () => {
+    expect(await editor.start()).toBe(true);
+    await editor.loadCatalogFile(JSON.stringify(DEMO_CATALOG));
+    expect(editor.catalogOrigin).toBe('public');
+    expect(editor.client!.catalog!.effect(3, invented.id)).toBeFalsy();
+  });
+
+  test('a file that is not a catalogue changes nothing', async () => {
+    expect(await editor.start()).toBe(true);
+    const catalog = editor.catalog;
+    await expect(editor.loadCatalogFile('{"format":1}')).rejects.toThrow();
+    expect([editor.catalog, editor.catalogOrigin]).toEqual([catalog, 'public']);
+  });
+
+  test('the demo starts anew with the file, since its pedal is made from the catalogue', async () => {
+    editor.shipped = async () => null;
+    expect(await editor.connect('simulated')).toBe(true);
+    expect(editor.catalogOrigin).toBe('demo');
+    const pedal = editor.simulatedPedal;
+    await editor.loadCatalogFile(ownFile());
+    expect([editor.status, editor.kind, editor.catalogOrigin]).toEqual(['ready', 'simulated', 'user']);
+    expect(editor.simulatedPedal).not.toBe(pedal);
+  });
+
+  test('with no pedal shown, the file is kept for the next connection', async () => {
+    await editor.loadCatalogFile(ownFile());
+    expect([editor.status, editor.catalog, world.connects]).toEqual(['idle', null, 0]);
+    expect(await editor.start()).toBe(true);
+    expect(editor.catalogOrigin).toBe('user');
   });
 });

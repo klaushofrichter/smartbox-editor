@@ -929,6 +929,91 @@ test('renamePreset renames the current preset and checks the name directory', as
   clean(rig);
 });
 
+test('copyPreset copies a stored preset onto a user preset, waits for the acknowledgement, checks the stored preset and reads the names again', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent } = rig;
+  await run(client.selectPreset(83));
+  await run(client.readNames());
+  const live = JSON.stringify(client.shadow.live);
+  const names = [];
+  client.on('changed', () => assert.fail('the pedal sends no 12 1B 02 for a copy'));
+  client.on('shadow', (shadow) => names.push(shadow.names?.[49]));
+  const mark = sent.length;
+  const result = await run(client.copyPreset(49, 50, OK));
+  // the write, then only reads: both stored presets, the names (the pedal does not say they changed), which preset is current
+  assert.deepEqual(log(sent, mark), ['11 4B 31 00 32 00', '12 4F 32 00 00 00', '12 4F 31 00 00 00', '12 40', '12 43']);
+  assert.deepEqual([result.destination, result.source, result.name, result.destinationIsCurrent, result.live, result.liveEqualsStored], [49, 50, 'Sim 01', false, null, null]);
+  assert.equal(result.names[49], 'Sim 01');
+  assert.equal(client.shadow.names[49], 'Sim 01');
+  assert.equal(names.at(-1), 'Sim 01');
+  assert.deepEqual(pedal.presets[49], pedal.presets[50]);
+  // nothing about the live sound changed, on the pedal or in the shadow
+  assert.deepEqual([client.shadow.currentPreset, client.shadow.dirty, JSON.stringify(client.shadow.live), pedal.current], [83, false, live, 83]);
+  // a user preset as source
+  assert.equal((await run(client.copyPreset(0, 49, OK))).name, 'Sim 01');
+  clean(rig);
+});
+
+test('copyPreset onto the current preset says so, reads the live buffer instead of assuming, and selects nothing', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent } = rig;
+  await run(client.selectPreset(3));
+  await run(client.setPresetVolume(11)); // an unsaved change
+  const live = JSON.stringify(client.shadow.live);
+  const mark = sent.length;
+  const result = await run(client.copyPreset(3, 60, OK));
+  assert.deepEqual(log(sent, mark), ['11 4B 03 00 3C 00', '12 4F 3C 00 00 00', '12 4F 03 00 00 00', '12 40', '12 43', ...LIVE_READ]);
+  assert.equal(opcodes(sent, mark).includes('11 43'), false);
+  assert.deepEqual([result.destinationIsCurrent, result.liveEqualsStored, JSON.stringify(result.live)], [true, false, live]);
+  // the pedal still plays the old sound with its unsaved change, and the shadow says the same
+  assert.deepEqual([pedal.live.volume, client.shadow.live.volume, client.shadow.dirty, client.shadow.currentPreset], [11, 11, true, 3]);
+  assert.equal(pedal.presets[3].name, 'Sim 11');
+  // selecting the preset again is the application's step; then the live buffer is the copy
+  const selected = await run(client.selectPreset(3));
+  assert.equal(selected.live.volume, pedal.presets[60].preset.volume);
+  clean(rig);
+});
+
+test('copyPreset sends nothing without confirm: true, onto a factory preset, onto itself or with a source that does not exist', async () => {
+  const rig = createRig();
+  const { client, pedal, sent } = rig;
+  const before = JSON.stringify(pedal.presets);
+  for (const options of [undefined, {}, { confirm: false }, { confirm: 1 }, { confirm: 'true' }]) await assert.rejects(client.copyPreset(49, 50, options), /confirm: true/);
+  for (const [destination, source] of [[50, 0], [99, 0], [-1, 0], [0, 100], [0, -1], [7, 7], [1.5, 2]]) {
+    await assert.rejects(client.copyPreset(destination, source, OK), RangeError, `${destination} <- ${source}`);
+  }
+  // and the send path itself refuses the finished bytes without the confirmation
+  assert.throws(() => client._send(wire('11 4B 31 00 32 00')), GuardError);
+  assert.throws(() => client._send(wire('11 4B 32 00 00 00'), OK), GuardError);
+  assert.deepEqual(sent, []);
+  assert.equal(JSON.stringify(pedal.presets), before);
+  clean(rig);
+});
+
+test('copyPreset notices a destination that does not hold the source afterwards, and a pedal that does not acknowledge', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent } = rig;
+  // a pedal that acknowledges and stores nothing: the simulated pedal does that for a factory destination, so
+  // make it believe the destination is one by restoring the record under the client's read
+  const original = JSON.parse(JSON.stringify(pedal.presets[5]));
+  const send = pedal.send.bind(pedal);
+  pedal.send = (bytes) => {
+    send(bytes);
+    if (bytes[0] === 0xf0 && hexBytes(decodeFrame(bytes).data).startsWith('11 4B')) pedal.presets[5] = JSON.parse(JSON.stringify(original));
+  };
+  await assert.rejects(run(client.copyPreset(5, 70, OK)), VerifyError);
+  pedal.send = send;
+  // no acknowledgement: the copy is not repeated (rule 3); the held acknowledgement arrives with the 12 43 answer
+  pedal.faults.holdNextAck();
+  const mark = sent.length;
+  const result = await run(client.copyPreset(5, 70, OK));
+  assert.equal(log(sent, mark).filter((text) => text.startsWith('11 4B')).length, 1);
+  assert.deepEqual(opcodes(sent, mark).slice(0, 2), ['11 4B', '12 43']);
+  assert.equal(result.name, pedal.presets[70].name);
+  assert.equal(client.stats.lateAcks, 1);
+  clean(rig);
+});
+
 // --- control changes and the shadow -----------------------------------------------------------------------------------
 
 test('what the pedal never reports is kept in the shadow: drums, tuner, looper screen, master volume', async () => {
@@ -956,6 +1041,63 @@ test('what the pedal never reports is kept in the shadow: drums, tuner, looper s
   await run(client.setLooperScreen(false));
   assert.deepEqual([client.shadow.drums.playing, client.shadow.drums.editorOpen, client.shadow.tunerOpen, client.shadow.looperOpen], [false, false, false, false]);
   assert.deepEqual([pedal.drums.playing, pedal.tunerOpen, pedal.looperOpen], [false, false, false]);
+  clean(rig);
+});
+
+test('drum rhythm and volume are sent without the drum editor being opened first', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent } = rig;
+  await run(client.setDrumRhythm(7));
+  await run(client.setDrumVolume(40));
+  assert.deepEqual(log(sent), ['CC 94 7', 'CC 95 40']);
+  assert.deepEqual(client.shadow.drums, { editorOpen: null, playing: null, rhythm: 7, volume: 40 });
+  assert.deepEqual(pedal.drums, { editorOpen: false, playing: false, rhythm: 7, volume: 40 });
+  clean(rig);
+});
+
+test('the looper: what was last sent is kept in the shadow, as the pedal reports nothing and no read shows it', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent } = rig;
+  assert.deepEqual(client.shadow.looper, { lastSent: null, recordVolume: null, playVolume: null, placement: null });
+  client.on('report', () => assert.fail('the pedal reports nothing for the looper'));
+  await run(client.setLooperRecordVolume(80));
+  await run(client.setLooperPlayVolume(90));
+  await run(client.setLooperPlacement('pre'));
+  assert.deepEqual(client.shadow.looper, { lastSent: null, recordVolume: 80, playVolume: 90, placement: 'pre' });
+  await run(client.looperRecord());
+  assert.deepEqual([client.shadow.looper.lastSent, pedal.looper.state], ['record', 'recording']);
+  await run(client.looperPlay());
+  assert.deepEqual([client.shadow.looper.lastSent, pedal.looper.state], ['play', 'playing']);
+  await run(client.looperStop());
+  assert.deepEqual([client.shadow.looper.lastSent, pedal.looper.state], ['stop', 'stopped']);
+  await run(client.looperDelete(OK));
+  assert.deepEqual([client.shadow.looper.lastSent, pedal.looper.state], ['delete', 'empty']);
+  await run(client.setLooperPlacement('post'));
+  assert.deepEqual(log(sent), ['CC 65 80', 'CC 66 90', 'CC 67 127', 'CC 60 127', 'CC 62 127', 'CC 62 0', 'CC 64 127', 'CC 67 0']);
+  assert.deepEqual(pedal.looper, { state: 'empty', recordVolume: 80, playVolume: 90, placement: 'post' });
+  // the shadow is what was sent, not the looper's state: a loop recorded on the pedal itself stays unseen
+  pedal.hand.setLooperState({ state: 'playing', playVolume: 12 });
+  await rig.clock.advance(1000);
+  assert.deepEqual(client.shadow.looper, { lastSent: 'delete', recordVolume: 80, playVolume: 90, placement: 'post' });
+  assert.deepEqual([client.shadow.dirty, pedal.dirty], [null, false]);
+  clean(rig);
+});
+
+test('the looper: delete sends nothing without confirm: true, and values outside the verified ones are refused', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent } = rig;
+  await run(client.looperRecord());
+  await run(client.looperPlay());
+  const mark = sent.length;
+  for (const options of [undefined, {}, { confirm: false }, { confirm: 1 }]) await assert.rejects(client.looperDelete(options), /confirm: true/);
+  assert.throws(() => client._send([0xb0, 64, 127]), GuardError);
+  for (const attempt of [
+    () => client.setLooperRecordVolume(101), () => client.setLooperPlayVolume(-1), () => client.setLooperPlayVolume(1.5),
+    () => client.setLooperPlacement('middle'), () => client.setLooperPlacement(127),
+  ]) assert.throws(attempt, RangeError);
+  for (const bytes of [[0xb0, 60, 0], [0xb0, 64, 0], [0xb0, 62, 64], [0xb0, 61, 127], [0xb0, 63, 127], [0xb0, 67, 1]]) assert.throws(() => client._send(bytes, OK), GuardError);
+  assert.equal(sent.length, mark);
+  assert.deepEqual([pedal.looper.state, client.shadow.looper.lastSent], ['playing', 'play']);
   clean(rig);
 });
 

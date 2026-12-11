@@ -287,19 +287,36 @@ test("a catalogue file of the visitor's own overrides the shipped one, and can b
   await expect(about.getByRole('alert')).toContainText('broken.json was not accepted: module number 44 is not 0 to 9');
   expect(await page.evaluate((k) => localStorage.getItem(k), CATALOG_KEY)).toBeNull();
 
-  // a catalogue file is kept in the browser and used from the next connection on
+  // a catalogue file is kept in the browser and used at once, for the connection there is (SB-021): no reconnect,
+  // and nothing is sent to the pedal for it
+  const sent = await page.evaluate(() => window.__pedal!.sim.received.length);
+  const requests = await pedal<number>(page, 'requests');
   await about.getByLabel('Load a catalogue file…').setInputFiles({ name: 'mine.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(TEST_CATALOG)) });
   await expect(about.getByRole('status')).toContainText('mine.json is kept in this browser (30 effects');
+  await expect(about.getByRole('status')).toContainText('is in use now, also for the pedal that is connected: nothing was sent to it');
   await expect(about).toContainText('This browser uses your catalogue file');
   await about.getByRole('button', { name: 'Close' }).click();
-  await page.getByRole('button', { name: 'Disconnect' }).click();
-  await connectButton(page).click();
   await expect(moduleButton(page, 'AMP')).toContainText('Lantern 15');
+  await expect(page.locator('.panel').getByLabel('Effect')).toBeEnabled();
   await expect(page.locator('.panel').getByRole('slider', { name: 'Gain' })).toHaveValue('30');
+  expect(await page.evaluate(() => window.__pedal!.sim.received.length)).toBe(sent);
+  expect(await pedal<number>(page, 'requests')).toBe(requests);
+  await expect(page.getByRole('button', { name: 'Disconnect' })).toBeVisible();
+  // and the library works with it: a parameter of the file's effect is written and read back
+  await page.locator('.panel').getByRole('slider', { name: 'Gain' }).fill('44');
+  await expect.poll(() => page.evaluate(() => window.__pedal!.sim.live.values[3][0])).toBe(44);
+  await page.locator('.panel').getByLabel('Effect').selectOption({ index: 1 });
+  await expect(moduleButton(page, 'AMP')).not.toContainText('Lantern 15');
 
-  // and can be removed again
+  // removed again, it is gone at once too: back to the shipped catalogue, which does not know this pedal's effects
   await page.getByRole('button', { name: 'About, hardware status and terms of use' }).click();
   await about.getByRole('button', { name: 'Remove my catalogue file' }).click();
   await expect(about).toContainText("This app ships a catalogue of the Smart Box's effects");
+  await expect(about.getByRole('status')).toContainText('the editor uses the catalogue shipped with the app now, also for the pedal that is connected');
   expect(await page.evaluate((k) => localStorage.getItem(k), CATALOG_KEY)).toBeNull();
+  await about.getByRole('button', { name: 'Close' }).click();
+  await expect(moduleButton(page, 'AMP')).toContainText(/Effect \d+/);
+  await expect(page.locator('.panel')).toContainText('This effect is not in the catalogue in use');
+  await expect(page.locator('.panel').getByRole('slider')).toHaveCount(0);
+  expect(await pedal<number>(page, 'requests')).toBe(requests);
 });

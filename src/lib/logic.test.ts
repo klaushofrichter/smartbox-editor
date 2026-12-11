@@ -245,13 +245,20 @@ describe('small things the pages show', () => {
   });
 
   test('hardware status says what is verified on a pedal and what is simulator only', () => {
-    expect(HARDWARE_SUMMARY).toMatch(/Receiving in Chrome: verified/);
-    expect(HARDWARE_SUMMARY).toMatch(/the four reads .* verified on a pedal/);
-    expect(HARDWARE_SUMMARY).toMatch(/writes from a browser have not been tried yet/);
+    // the first run of the editor on a pedal (SB-017): when, with what, and what is still simulator only
+    expect(HARDWARE_SUMMARY).toMatch(/Verified on a pedal from Chrome on 11 December 2026 \(firmware V1\.0\.5, editor version 2026\.12\.10\.2\)/);
+    expect(HARDWARE_SUMMARY).toMatch(/save and rename/);
+    expect(HARDWARE_SUMMARY).toMatch(/Tried only against a simulated pedal so far: copying a preset, the looper controls, chain order, footswitch assignment, global settings and backups from the editor, and connecting by itself/);
     const status = (what: string) => HARDWARE_STATUS.find((r) => r.what === what)?.status;
     expect(status('Reading from the browser')).toBe('pedal');
-    expect(status('Writing from the browser')).toBe('simulator');
-    expect(status('Global settings over their full range')).toBe('pedal');
+    expect(status('Following the pedal')).toBe('pedal');
+    expect(status('Writing from the browser: live changes')).toBe('pedal');
+    expect(status('Writing from the browser: save and rename')).toBe('pedal');
+    expect(status('Tuner, looper screen, drum editor, drum Play and Stop')).toBe('pedal');
+    for (const what of ['Looper: record, play, stop, delete, volumes, Pre/Post', 'Copying a preset', 'Chain order, footswitch assignment', 'Global settings from the editor', 'Backups from the editor', 'Connecting by itself, unplugging and plugging in again']) {
+      expect(status(what), what).toBe('simulator');
+    }
+    expect(HARDWARE_STATUS.find((r) => r.what === 'Following the pedal')!.note).toMatch(/knob turned by hand .* has not been tried/);
     expect(new Set(HARDWARE_STATUS.map((r) => r.what)).size).toBe(HARDWARE_STATUS.length);
   });
   test('the terms have a version and name who this is not', () => {

@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Tuner, looper screen and drum machine. They are switched with MIDI control changes, which the pedal neither
+  // Tuner, looper and drum machine. They are switched with MIDI control changes, which the pedal neither
   // acknowledges nor reports: what is shown here is what this editor last sent, not what the pedal is doing.
+  // Deleting the loop asks first (the store's `deleteLoop`): it cannot be brought back.
   import { DRUM_RHYTHMS } from '../lib/protocol/index.js';
   import { editor } from '../lib/store.svelte';
   import Dialog from './Dialog.svelte';
@@ -10,7 +11,8 @@
   const u = $derived(editor.unreported);
   const disabled = $derived(!editor.ready);
   const sent = (state: boolean | null, on: string, off: string) => (state === null ? 'nothing sent yet' : `last sent: ${state ? on : off}`);
-  const editorOpen = $derived(u.drums.editorOpen === true);
+  const LOOPER_SENT = { record: 'record', play: 'play', stop: 'stop', delete: 'delete' } as const;
+  const looperSent = $derived(u.looper.lastSent === null ? 'nothing sent yet' : `last sent: ${LOOPER_SENT[u.looper.lastSent]}`);
 </script>
 
 <Dialog title="Tuner, looper and drums" {onclose}>
@@ -29,13 +31,55 @@
   </section>
 
   <section aria-labelledby="t-looper">
-    <h3 id="t-looper">Looper screen</h3>
+    <h3 id="t-looper">Looper</h3>
+    <p class="unseen" data-testid="looper-note">
+      <strong>The editor cannot see the looper.</strong> Whether it is empty, recording, playing or stopped, how long the
+      loop is, and what its volumes are set to is shown on the pedal only. The lines below say what this editor last
+      sent, which is not the looper's state: a footswitch on the pedal changes it without the editor noticing.
+    </p>
     <div class="line">
       <button class="btn" {disabled} onclick={() => editor.setLooperScreen(true)}>Open the looper screen</button>
       <button class="btn" {disabled} onclick={() => editor.setLooperScreen(false)}>Close the looper screen</button>
       <span class="muted" data-testid="looper-state">{sent(u.looperOpen, 'open', 'close')}</span>
     </div>
-    <p class="muted small">Recording and playback are done with the footswitches; this editor does not send looper transport commands.</p>
+    <div class="line" role="group" aria-label="Looper transport">
+      <button class="btn" {disabled} onclick={() => editor.looperRecord()}>Record</button>
+      <button class="btn" {disabled} onclick={() => editor.looperPlay()}>Play</button>
+      <button class="btn" {disabled} onclick={() => editor.looperStop()}>Stop</button>
+      <button class="btn" {disabled} onclick={() => editor.deleteLoop()}>Delete the loop…</button>
+      <span class="muted" data-testid="looper-transport-state">{looperSent}</span>
+    </div>
+    <SliderRow
+      id="looper-record-volume"
+      label="Record volume"
+      value={editor.looperRecordVolume ?? 50}
+      min={0}
+      max={100}
+      {disabled}
+      format={(v) => (editor.looperRecordVolume === null ? 'not known' : `last sent: ${v}`)}
+      onchange={(v, final) => final && editor.setLooperRecordVolume(v)}
+    />
+    <SliderRow
+      id="looper-play-volume"
+      label="Play volume"
+      value={editor.looperPlayVolume ?? 50}
+      min={0}
+      max={100}
+      {disabled}
+      format={(v) => (editor.looperPlayVolume === null ? 'not known' : `last sent: ${v}`)}
+      onchange={(v, final) => final && editor.setLooperPlayVolume(v)}
+    />
+    <div class="line" role="group" aria-label="Looper placement">
+      <span class="label">Placement</span>
+      <button class="btn" aria-pressed={u.looper.placement === 'pre'} {disabled} onclick={() => editor.setLooperPlacement('pre')}>Pre (before the effects)</button>
+      <button class="btn" aria-pressed={u.looper.placement === 'post'} {disabled} onclick={() => editor.setLooperPlacement('post')}>Post (after the effects)</button>
+      <span class="muted" data-testid="looper-placement-state">{u.looper.placement === null ? 'nothing sent yet' : `last sent: ${u.looper.placement === 'pre' ? 'Pre' : 'Post'}`}</span>
+    </div>
+    <p class="muted small">
+      Tried on the pedal with its looper screen open: Record on an empty looper starts recording; Play ends the
+      recording and plays the loop; Stop stops it; Delete empties a stopped looper. Open the looper screen first, and
+      watch the pedal's display for what the looper is doing.
+    </p>
   </section>
 
   <section aria-labelledby="t-drums">
@@ -52,7 +96,7 @@
     </div>
     <div class="line">
       <label for="drum-rhythm">Rhythm</label>
-      <select id="drum-rhythm" disabled={disabled || !editorOpen} value={u.drums.rhythm === null ? '' : String(u.drums.rhythm)} onchange={(e) => editor.setDrumRhythm(Number(e.currentTarget.value))}>
+      <select id="drum-rhythm" {disabled} value={u.drums.rhythm === null ? '' : String(u.drums.rhythm)} onchange={(e) => editor.setDrumRhythm(Number(e.currentTarget.value))}>
         {#if u.drums.rhythm === null}<option value="" disabled>not known</option>{/if}
         {#each DRUM_RHYTHMS as rhythm, i (i)}
           <option value={String(i)}>{rhythm}</option>
@@ -65,13 +109,13 @@
       value={editor.drumVolume ?? 50}
       min={0}
       max={100}
-      disabled={disabled || !editorOpen}
+      {disabled}
       format={(v) => (editor.drumVolume === null ? 'not known' : String(v))}
       onchange={(v, final) => final && editor.setDrumVolume(v)}
     />
     <p class="muted small">
-      Rhythm and volume were tried on the pedal with its drum editor open, so they are offered once this editor has
-      opened it. The drum tempo is the preset's tempo.
+      Rhythm and volume work with the pedal's drum editor open or closed, and neither starts the drums. The drum
+      tempo is the preset's tempo.
     </p>
   </section>
 </Dialog>
@@ -90,8 +134,19 @@
     flex-wrap: wrap;
     margin: 8px 0;
   }
-  .line label {
+  .line label,
+  .line .label {
     min-width: 9.5rem;
+  }
+  .unseen {
+    background: var(--warn-bg);
+    color: var(--on-warn);
+    padding: 10px 14px;
+    border-radius: 6px;
+  }
+  .line button[aria-pressed='true'] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
   .small {
     font-size: 0.88rem;

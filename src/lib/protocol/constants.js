@@ -122,7 +122,10 @@ export function isValidChain(order) {
 /**
  * The control changes verified on this pedal, on MIDI channel 1 (section 2), with the values this library sends.
  * `values` is either a [min, max] range or a list of the only values allowed.
- * Not here on purpose, because they were never sent: 29 footswitch mode, 60-67 looper transport, 71/72 CTRL.
+ * `confirm: true` marks a control change that erases something the user made: it needs `{ confirm: true }`.
+ * The looper ones (60, 62, 64-67) are of 11 December, each seen on the looper screen; for 60 and 64 only 127 was
+ * sent, so only 127 is allowed. Not here on purpose, because they were never sent: 29 footswitch mode, 71/72 CTRL,
+ * and 61 and 63, which no source lists.
  */
 export const CONTROL_CHANGES = Object.freeze({
   1: { name: 'preset select', range: [1, 100] },
@@ -143,6 +146,12 @@ export const CONTROL_CHANGES = Object.freeze({
   51: { name: 'RVB on/off', only: [0, 127] },
   58: { name: 'tuner', only: [0, 127] },
   59: { name: 'looper screen', only: [0, 127] },
+  60: { name: 'looper record', only: [127] },
+  62: { name: 'looper play/stop', only: [0, 127] },
+  64: { name: 'looper delete', only: [127], confirm: true },
+  65: { name: 'looper record volume', range: [0, 100] },
+  66: { name: 'looper play volume', range: [0, 100] },
+  67: { name: 'looper placement', only: [0, 127] },
   68: { name: 'tempo, high part', range: [0, 2] },
   69: { name: 'tempo, low part', range: [0, 127] },
   70: { name: 'tap tempo', only: [127] },
@@ -151,6 +160,8 @@ export const CONTROL_CHANGES = Object.freeze({
   94: { name: 'drum rhythm', range: [0, 9] },
   95: { name: 'drum volume', range: [0, 100] },
 });
+/** Looper placement by the value of control change 67: 127 puts the looper before the effects, 0 after them. */
+export const LOOPER_PLACEMENTS = Object.freeze({ pre: 127, post: 0 });
 /** First module on/off control change: 43 is module 0 (NR), 51 is module 8 (RVB). */
 export const CC_MODULE_BASE = 43;
 /** Status byte of a control change on MIDI channel 1. */

@@ -23,16 +23,17 @@ editing (section 10). The library is built so that it cannot send them, even by 
    `12 30` ("session start", which changes the pedal's state in an unknown way, section 4). The frame encoder
    refuses them for every caller, the simulated pedal included.
 2. **Allow-list** (`guard.js`): a message leaves only if its opcode is listed **and** its bytes have the one shape
-   and range that was verified. Everything else is refused, whatever it is: an unknown opcode is never tried. Copy
-   (`11 4B`), preset import (`11 4F`), IR and Clone uploads, renames and clears (`11 21`–`11 27`) are not
-   implemented and not on the list. Multi-part frames from the host are refused altogether.
+   and range that was verified. Everything else is refused, whatever it is: an unknown opcode is never tried.
+   Preset import (`11 4F`), IR and Clone uploads, renames and clears (`11 21`–`11 27`) are not implemented and
+   not on the list. Multi-part frames from the host are refused altogether.
 3. **The check is on the finished bytes.** `guardedSender(send)` wraps the transport's send function and decodes
    whatever it is given before letting it pass. The client and the WebMIDI adapter send through it and through
    nothing else, so the guard also holds for bytes that did not come from this library's builders.
-4. **Persistent writes need `{ confirm: true }`.** Save (`11 4A`), rename (`11 4C`) and the global settings
-   (`11 11`, `11 16`, `11 17`) overwrite data that survives a power cycle. The builders, the client methods and
-   the guard each refuse them without `confirm: true`. Your user interface must ask the user first, and pass
-   the flag only after a yes.
+4. **Persistent writes need `{ confirm: true }`.** Save (`11 4A`), copy (`11 4B`), rename (`11 4C`) and the
+   global settings (`11 11`, `11 16`, `11 17`) overwrite data that survives a power cycle. The builders, the
+   client methods and the guard each refuse them without `confirm: true`. Your user interface must ask the user
+   first, and pass the flag only after a yes. The same holds for the one control change that erases something
+   the user made, looper delete (64): it is not stored data, but the loop cannot be brought back.
 5. **Untested cases need `{ untestedOnHardware: true }`** (see the table below). The opt-in never reaches past
    the allow-list or the never-send list.
 6. **The client stops instead of insisting** (section 4.1): when the pedal does not answer, it stops sending and
@@ -89,7 +90,10 @@ Builders return the message data (opcode and payload); `encodeHostMessage` makes
 | `build.setSetting(keyOrTag, value, { confirm: true })` | `11 11` | **persistent** |
 | `build.setFootswitchTarget(slot, target, { confirm: true })`, `setExpressionTarget(target, { confirm: true })` | `11 16`, `11 17` | **persistent** |
 | `build.savePreset(index, name, { confirm: true })`, `renamePreset(index, name, { confirm: true })` | `11 4A`, `11 4C` | **persistent** |
+| `build.copyPreset(destination, source, { confirm: true })` | `11 4B`: a stored preset (0–99) onto a user preset (0–49), name included; never onto itself | **persistent** |
 | `cc.selectPreset`, `presetUp`, `presetDown`, `bankUp`, `bankDown`, `masterVolume`, `presetVolume`, `module`, `tempo`, `tapTempo`, `tuner`, `looperScreen`, `drumEditor`, `drumPlay`, `drumRhythm`, `drumVolume` | control changes 1, 25/24, 23/22, 6, 7, 43–51, 68+69, 70, 58, 59, 92–95 on channel 1 | live (6: persistent in effect, as every global setting) |
+| `cc.looperRecord()`, `looperPlay(playing)`, `looperRecordVolume(volume)`, `looperPlayVolume(volume)`, `looperPlacement('pre' \| 'post')` | control changes 60 (127), 62 (127 play, 0 stop), 65 and 66 (0–100), 67 (127 Pre, 0 Post) | live |
+| `cc.looperDelete({ confirm: true })` | control change 64 (127) | live, **erases the loop**: needs `confirm` |
 
 `parsePedalMessage(data)` returns `{ type, … }` for everything the pedal sends: `currentPreset` (the 4-byte
 answer to `12 43`), `presetSelected` (its 6-byte report), `settings`, `names`, `live`, `stored`, `irNames`,
@@ -136,6 +140,13 @@ An acknowledgement only says the frame arrived (section 4). So:
 | `writeSetting`, `setFootswitchTarget`, `setExpressionTarget` | read `12 10` and check |
 | `savePreset(index, name, { confirm: true })` | waits 50 ms, reads the stored preset and the name directory, checks both |
 | `renamePreset(index, name, { confirm: true })` | waits 50 ms, reads the name directory and checks |
+| `copyPreset(destination, source, { confirm: true })` | waits 50 ms, reads both stored presets and checks that they are equal, reads the name directory (the pedal sends no `12 1B 02` for a copy, section 9), then `12 43` |
+
+**After a copy** the pedal's live buffer and current preset are as before (section 9). `copyPreset` resolves with
+`{ destination, source, name, names, destinationIsCurrent, live, liveEqualsStored }`. When the destination is the
+current preset, the client does not assume what the pedal plays: it reads the live buffer and says in
+`liveEqualsStored` whether it is the copied sound. It selects nothing; selecting the preset again
+(`selectPreset`) loads the copy and drops unsaved changes, and that is your application's decision.
 
 A save needs no settle time: the pedal's acknowledgement takes about 110 ms (inside the 1 s limit for an
 acknowledgement), and a read 50 ms after it held the new record, three times out of three (section 9). The 50 ms
@@ -163,14 +174,19 @@ names again on its own once the pedal has been quiet for 50 ms; `follow: false` 
 `shadow.liveStale` set.
 
 **What the pedal never reports** is kept as the last value this client sent, `null` while unknown:
-`shadow.drums` (`editorOpen`, `playing`, `rhythm`, `volume`), `shadow.tunerOpen`, `shadow.looperOpen` and
-`shadow.masterVolume` after control change 6. Changes made on the pedal itself to these are invisible; the
-master volume and the other global settings can be read again with `readSettings()`.
+`shadow.drums` (`editorOpen`, `playing`, `rhythm`, `volume`), `shadow.tunerOpen`, `shadow.looperOpen`,
+`shadow.looper` (`lastSent`: `'record'`, `'play'`, `'stop'` or `'delete'`; `recordVolume`, `playVolume`,
+`placement`) and `shadow.masterVolume` after control change 6. Changes made on the pedal itself to these are
+invisible (turning the master volume by hand sends no report either, section 2); the master volume and the other
+global settings can be read again with `readSettings()`. `shadow.looper.lastSent` is the last command this
+client sent, not the looper's state: show it as that.
 
 Control-change methods: `controlSelectPreset`, `controlPresetStep`, `controlBankStep`, `controlMasterVolume`,
 `controlPresetVolume`, `controlModule`, `controlTempo`, `tapTempo`, `setTuner`, `setLooperScreen`,
-`setDrumEditor`, `setDrumPlaying`, `setDrumRhythm`, `setDrumVolume`. The pedal does not acknowledge a control
-change; those that change the preset, a module or a preset value are followed through its reports.
+`setDrumEditor`, `setDrumPlaying`, `setDrumRhythm`, `setDrumVolume`, `looperRecord`, `looperPlay`, `looperStop`,
+`looperDelete({ confirm: true })`, `setLooperRecordVolume`, `setLooperPlayVolume`, `setLooperPlacement`. The
+pedal does not acknowledge a control change; those that change the preset, a module or a preset value are
+followed through its reports. Drum rhythm and volume need no open drum editor and do not start the drums.
 
 ### The catalogue
 
@@ -190,11 +206,14 @@ const client = new SmartBoxClient({ send: (bytes) => pedal.send(bytes), catalog 
 pedal.connect((bytes) => client.receive(bytes));
 ```
 
-It holds 100 presets, a live buffer, the settings and the drum, tuner and looper state, and answers as the
+It holds 100 presets, a live buffer, the settings and the drum, tuner and looper state (`pedal.looper`: `state`
+`'empty'`, `'recording'`, `'playing'` or `'stopped'`, the two volumes, the placement), and answers as the
 specification describes the hardware: frame by frame, reports before the acknowledgement, `12 45 01` before the
 acknowledgement of the first write to a clean preset, the `11 43` answer sequence, no echo of host writes,
 `11 47` leaving unused slots, clamping at both ends, a parameter number the effect lacks landing in parameter 0,
-Sync (a switch written with the state it already has is only acknowledged), tap tempo, save and rename. `pedal.hand.*` makes edits "by hand" with the
+Sync (a switch written with the state it already has is only acknowledged), tap tempo, save and rename, copy
+(the acknowledgement alone, the directory changed, the live buffer untouched), the looper and the drum machine
+(nothing reported; rhythm and volume with the drum editor open or closed). `pedal.hand.*` makes edits "by hand" with the
 reports the hardware sends. `pedal.faults` injects the three faults of section 4.1: `holdNextAck()`,
 `dropStartOfNextLongAnswer()` and `goSilent()`. `pedal.rejected`, `pedal.dangerous` and `pedal.ruleBreaks`
 record what a host should never have sent.
@@ -205,7 +224,11 @@ save or rename aimed at a factory preset is acknowledged and ignored (what the p
 refuses is unknown, section 4); a save to another slot than the current one leaves the change mark; a value that
 lands in parameter 0 because the effect lacks the parameter number is clamped like any write to parameter 0; a
 Sync switch written with the state it already has sets no change mark on a clean preset; taps faster than a
-tempo of 260 give nothing. Do not take these as facts about the pedal. The one effect seen to take an unlisted
+tempo of 260 give nothing; a copy onto a factory preset is acknowledged and ignored, and a copy onto the current
+preset leaves the live buffer as one onto any other preset does; record with a loop in the looper changes
+nothing, play starts a stopped loop and does nothing on an empty looper, stop ends a recording and keeps it,
+delete empties the looper from every state. A looper control change with a value that was not sent to the
+hardware is recorded in `pedal.rejected`. Do not take these as facts about the pedal. The one effect seen to take an unlisted
 parameter number where it was written (section 8.3) follows no stated rule and is not modelled.
 
 `testkit/rig.js` wires a client to a simulated pedal on a fake clock, so tests with one-second time limits run
@@ -223,8 +246,11 @@ Verified on the pedal (firmware V1.0.5, USB, macOS), and what this library sends
 | All effects and parameters of the catalogue, within the catalogue's ranges; Sync for all 60 synced parameters | section 8.3 |
 | `11 11` for twelve tags, over the full range of each (both ends written and read back); `11 16`, `11 17` | sections 7, 8.5, gap 8 |
 | `11 4A` and `11 4C` on the current preset | section 9 |
+| `11 4B`: a factory preset copied onto user preset 50, which was not the current preset | section 9 |
 | The pedal's reports and the acknowledgement | section 6 |
-| Control changes 1, 6, 7, 22–25, 43–51, 58, 59, 68+69, 70, 92–95 on channel 1 | section 2 |
+| Control changes 1, 6, 7, 22–25, 43–51, 58, 59, 68+69, 70, 92–95 on channel 1; 94 and 95 with the drum editor open and closed | section 2 |
+| The looper's control changes 60 (127), 62 (127, 0), 64 (127), 65 and 66 (0–100), 67 (127, 0) on channel 1 | section 2 |
+| Writes from a browser (Chrome, through `connectWebMidi` and the guarded client): `11 42`, `11 43`, `11 47`, `11 48`, `11 49`, `11 4A`, `11 4C`, and control changes 58, 59, 92, 93 | section 14 |
 | Late and lost answers and the client rules | section 4.1 |
 
 Untested on hardware. Each needs `{ untestedOnHardware: true }`, and none reaches past the allow-list:
@@ -250,7 +276,15 @@ Verified more narrowly than the library allows, without an opt-in. Know this bef
   (section 8.5, gap 8). What the pedal does with a value outside a range is unknown; the guard refuses it. The
   meaning of most tags is from public sources.
 - **Chain orders**: the 720 orders the public editor offers pass the guard; two of them were sent (section 8.4).
-- **Drum rhythm and volume** (control changes 94, 95) were verified with the drum editor open.
+- **Copy** (`11 4B`) was sent twice, each time from a factory preset onto user preset 50 while another preset
+  was current (section 9). A user preset as source, and the current preset as destination, pass without an
+  opt-in and were not tried; for the second the client reads the live buffer instead of assuming (see above).
+  What the pedal answers to a factory preset as destination is unknown; the guard refuses it.
+- **The looper** (control changes 60–67) was verified with the looper screen open, in one sequence: the two
+  volumes, the placement, record on an empty looper, play while recording, stop, delete with the loop stopped
+  (section 2). For record and delete only the value 127 was sent, so the guard allows no other. What record does
+  with a loop in the looper, what play does on an empty one, what delete does while a loop plays, and whether
+  any of them acts from the main screen is not established. Nothing reports the looper's state.
 - **Note divisions** `NOTE_DIVISIONS` were read on a delay; whether modulation rates show the same names is
   unknown (gap 3).
 - **Target names** `FOOTSWITCH_TARGETS` and `EXPRESSION_TARGETS` are the public editor's, not compared with the
@@ -260,16 +294,19 @@ Verified more narrowly than the library allows, without an opt-in. Know this bef
 - **Browsers**: receiving the pedal's frames through WebMIDI is verified in Chrome on a Mac. Sending from a
   browser is verified for the four reads `12 43`, `12 10`, `12 40` and `12 41`: from Chrome 158, through
   `connectWebMidi` and the guarded client, 80 of 80 were answered, every `midimessage` event was exactly one
-  frame, and the timings were those of the native sender (section 2). Writes from a browser are untested: every
-  write the pedal has received came from a native program.
+  frame, and the timings were those of the native sender (section 2). Writes from a browser are verified for
+  the opcodes in the table above, each acknowledged and read back, in the first run of the web editor on the
+  pedal on 11 December 2026 (section 14). The other writes (`11 44`, `11 4D`, `11 4B`, the global settings, the
+  remaining control changes) have reached the pedal from a native program only.
 - **A MIDI port is shared.** Another program that talks to the pedal at the same time has its answers and
   acknowledgements delivered to this client too (section 2). The client ignores answers it did not ask for, but
   it cannot tell another program's `14 08 00` from its own: do not run two editors at once.
 - **Other MIDI channels, other firmware versions, Windows, Linux and Android** have not been tried (gap 1). The
   time limits are those that worked from a Mac.
 
-Not implemented, on purpose: `12 30`, copy, preset import and `.prst` files, IR and Clone uploads, renames and
-clears, the battery reads `12 3A`/`12 3B`, control changes 29, 60–67, 71 and 72.
+Not implemented, on purpose: `12 30`, preset import and `.prst` files, IR and Clone uploads, renames and
+clears, the battery reads `12 3A`/`12 3B`, control changes 29, 71 and 72 (no source gives their values) and 61
+and 63 (in no source).
 
 ## Using it from a web page
 

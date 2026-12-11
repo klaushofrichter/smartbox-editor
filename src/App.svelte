@@ -29,6 +29,8 @@
   let showBackups = $state(false);
   let showActivity = $state(false);
   let changes = $state.raw<DiffRow[] | null>(null);
+  /** The comparison was opened while it was not known whether the preset has unsaved changes. */
+  let comparing = $state(false);
   /** On a phone, a notice instead of the editor, until "Show the demo". */
   let phone = $state(isPhone());
   let theme: 'light' | 'dark' = $state('dark');
@@ -86,7 +88,14 @@
   }
 
   async function review() {
+    comparing = editor.dirty !== true;
     changes = (await editor.unsavedChanges()) ?? null;
+  }
+
+  /** "Back up first" in the copy dialog: nothing is copied, and the backups open. */
+  function backUpFirst() {
+    editor.question?.answer(null);
+    showBackups = true;
   }
 
   let presetList: HTMLElement | undefined = $state();
@@ -181,7 +190,7 @@
     <BackupDialog onclose={() => (showBackups = false)} />
   {/if}
   {#if changes}
-    <Dialog title="Unsaved changes" onclose={() => (changes = null)}>
+    <Dialog title={comparing ? 'Stored preset and current sound' : 'Unsaved changes'} onclose={() => (changes = null)}>
       {#if changes.length}
         <p>What differs between {label} as stored on the pedal and the sound now. Changes are live on the pedal but not stored until you save.</p>
         <DiffTable rows={changes} before="Stored" after="Now" caption="What differs between the stored preset and the current sound" />
@@ -197,7 +206,7 @@
   {/if}
   {#if editor.question}
     {#key editor.question}
-      <QuestionDialog question={editor.question} />
+      <QuestionDialog question={editor.question} onbackup={backUpFirst} />
     {/key}
   {/if}
   {#if showAbout}
@@ -260,9 +269,10 @@
             <ol>
               {#each presets.slice(first, first + USER_PRESET_COUNT) as i (i)}
                 <li>
-                  <button class:active={i === editor.current} aria-current={i === editor.current ? 'true' : undefined} disabled={!editor.ready} onclick={() => editor.select(i)}>
+                  <button class="pick" class:active={i === editor.current} aria-current={i === editor.current ? 'true' : undefined} disabled={!editor.ready} onclick={() => editor.select(i)}>
                     <span class="plabel">{presetLabel(i)}</span> {editor.presetName(i)}{#if i === editor.current && editor.dirty}<span aria-hidden="true"> *</span><span class="sr-only"> (unsaved changes)</span>{/if}
                   </button>
+                  <button class="copy" title="Copy {presetLabel(i)} onto a user preset on the pedal" disabled={!editor.ready} onclick={() => editor.copy(i)}>Copy <span class="sr-only">{presetLabel(i)} </span>to…</button>
                 </li>
               {/each}
             </ol>
@@ -311,8 +321,9 @@
           {:else if editor.current !== null}
             {label} · {name}
           {/if}
-          {#if editor.ready && editor.current !== null}
-            <button class="btn review" onclick={review}>Review unsaved changes</button>
+          {#if editor.ready && editor.current !== null && editor.dirty !== false}
+            <!-- with unsaved changes: review them. Not known (the pedal has not said, as right after connecting): compare. Known to have none: nothing to show -->
+            <button class="btn review" onclick={review}>{editor.dirty ? 'Review unsaved changes' : 'Compare with the stored preset'}</button>
           {/if}
         </p>
 
@@ -522,9 +533,30 @@
     margin: 0;
     padding: 0;
   }
-  .list li button {
+  .list li {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .list li .copy {
+    flex: none;
+    background: none;
+    border: 1px solid var(--soft-line);
+    border-radius: 3px;
+    color: var(--muted);
+    font-size: 0.78rem;
+    padding: 2px 6px;
+    min-height: 28px;
+    white-space: nowrap;
+  }
+  .list li .copy:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .list li .pick {
     display: block;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     text-align: left;
     background: none;
     border: none;
@@ -535,15 +567,15 @@
     text-overflow: ellipsis;
     border-radius: 3px;
   }
-  .list li button:hover:not(:disabled) {
+  .list li .pick:hover:not(:disabled) {
     background: var(--hover);
   }
-  .list li button.active {
+  .list li .pick.active {
     background: var(--accent);
     color: var(--on-accent);
     opacity: 1;
   }
-  .list li button.active .plabel {
+  .list li .pick.active .plabel {
     color: inherit;
   }
   .main {

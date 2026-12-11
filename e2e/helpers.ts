@@ -82,7 +82,7 @@ export async function withPedal(page: Page, options: FakeOptions & { catalog?: b
 }
 
 export const currentPreset = (page: Page) => page.getByTestId('current-preset');
-export const presetButton = (page: Page, label: string) => page.locator('.presets li button', { hasText: label });
+export const presetButton = (page: Page, label: string) => page.locator('.presets li button.pick', { hasText: label });
 export const moduleButton = (page: Page, name: string) => page.locator('.chain .mod', { has: page.locator('.mname', { hasText: new RegExp(`^${name}$`) }) });
 
 /** Open the page with a simulated pedal behind WebMIDI and connect to it with the button, as on a first visit. */
@@ -97,8 +97,10 @@ export async function connect(page: Page, options: FakeOptions & { catalog?: boo
 export const receivedOpcodes = (page: Page) =>
   page.evaluate(() => window.__pedal!.sim.received.filter((r) => r.kind === 'message').map((r) => r.bytes.slice(0, 2).map((b: number) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ')));
 
-/** Messages that overwrite stored data. */
-export const PERSISTENT = ['11 11', '11 16', '11 17', '11 4A', '11 4C'];
+/** Messages that overwrite stored data: settings, save, copy, rename. */
+export const PERSISTENT = ['11 11', '11 16', '11 17', '11 4A', '11 4B', '11 4C'];
+/** The "Copy to…" button of a row of the preset list. */
+export const copyButton = (page: Page, label: string) => page.getByRole('button', { name: `Copy ${label} to…` });
 
 /** Open the demo (the simulated pedal inside the editor); on a phone, through the notice. */
 export async function openDemo(page: Page, isMobile: boolean) {

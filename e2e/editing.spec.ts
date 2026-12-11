@@ -168,6 +168,85 @@ test('the editor follows what is done on the pedal', async ({ page }) => {
   await expect(page.getByRole('log')).toContainText('report: preset changed to F35');
 });
 
+test('"Review unsaved changes" is offered only when there are some; while that is not known, a comparison is (SB-020)', async ({ page }) => {
+  await connect(page);
+  const review = page.getByRole('button', { name: 'Review unsaved changes' });
+  const compare = page.getByRole('button', { name: 'Compare with the stored preset' });
+  // at connect the pedal has not said whether the preset has unsaved changes
+  await expect(page.getByTestId('banner')).toContainText('P01 · Warm Glass');
+  await expect(compare).toBeVisible();
+  await expect(review).toHaveCount(0);
+  await expect(currentPreset(page)).not.toContainText('*');
+
+  // right after selecting a preset there are none: neither button (as seen on the pedal, where one was shown)
+  await presetButton(page, 'P07').click();
+  await expect(currentPreset(page)).toHaveText('P07 Slow Glass');
+  await expect(page.getByTestId('banner')).toContainText('P07 · Slow Glass');
+  await expect(review).toHaveCount(0);
+  await expect(compare).toHaveCount(0);
+
+  // a change made here: the pedal says so
+  await page.getByRole('button', { name: 'Increase Preset volume' }).click();
+  await expect(review).toBeVisible();
+  await expect(currentPreset(page)).toContainText('*');
+  // a preset selected on the pedal: none again
+  await page.evaluate(() => window.__pedal!.sim.hand.selectPreset(8));
+  await expect(currentPreset(page)).toHaveText('P09 Thin Glass');
+  await expect(review).toHaveCount(0);
+  await expect(compare).toHaveCount(0);
+  // a change made on the pedal
+  await page.evaluate(() => window.__pedal!.sim.hand.setPresetVolume(20));
+  await expect(review).toBeVisible();
+  await expect(compare).toHaveCount(0);
+  // (after a save there are none either: e2e/persist.spec.ts)
+});
+
+test('unsaved changes not known at connect: a change made here settles it, and so does the comparison', async ({ page }) => {
+  // the preset was changed by hand before the editor connected: the pedal carries the mark and says nothing at connect
+  await connect(page, { current: 4 });
+  await page.evaluate(() => {
+    const { sim } = window.__pedal!;
+    sim.live.bpm = 111;
+    sim.dirty = true;
+  });
+  const review = page.getByRole('button', { name: 'Review unsaved changes' });
+  const compare = page.getByRole('button', { name: 'Compare with the stored preset' });
+  await expect(compare).toBeVisible();
+  await compare.click();
+  const dialog = page.getByRole('dialog', { name: 'Stored preset and current sound' });
+  await expect(dialog.getByRole('row', { name: /Tempo/ })).toContainText('111 BPM');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  // now it is known
+  await expect(review).toBeVisible();
+  await expect(currentPreset(page)).toContainText('*');
+  expect((await receivedOpcodes(page)).slice(5)).toEqual(['12 4F', '12 43', '12 41', '12 43']);
+});
+
+test('unsaved changes not known at connect: the comparison that finds none removes the button', async ({ page }) => {
+  await connect(page, { current: 4 });
+  const compare = page.getByRole('button', { name: 'Compare with the stored preset' });
+  await compare.click();
+  const dialog = page.getByRole('dialog', { name: 'Stored preset and current sound' });
+  await expect(dialog).toContainText('The current sound equals P05 as stored on the pedal.');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(compare).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Review unsaved changes' })).toHaveCount(0);
+});
+
+test('unsaved changes not known at connect: a pedal that already carries the mark says nothing more, and the editor knows from its own change', async ({ page }) => {
+  await connect(page, { current: 4 });
+  // as on the pedal in the first hardware run: edited by hand before, so no "unsaved changes" report follows a write
+  await page.evaluate(() => (window.__pedal!.sim.dirty = true));
+  await expect(page.getByRole('button', { name: 'Compare with the stored preset' })).toBeVisible();
+  await expect(currentPreset(page)).not.toContainText('*');
+  await page.getByRole('button', { name: 'Increase Preset volume' }).click();
+  await expect(page.getByRole('button', { name: 'Review unsaved changes' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Compare with the stored preset' })).toHaveCount(0);
+  await expect(currentPreset(page)).toContainText('*');
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  await expect(page.getByRole('log')).not.toContainText('report: the preset has unsaved changes');
+});
+
 test('unsaved changes: switching asks first, and the differences can be reviewed', async ({ page }) => {
   await connect(page);
   await page.getByRole('slider', { name: 'Preset volume' }).fill('35');
