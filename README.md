@@ -1,12 +1,144 @@
 # Smart Box Editor
 
-A web editor for the SONICAKE Smart Box guitar multi-effects pedal, connected by USB.
+[![Release](https://img.shields.io/github/v/release/klaushofrichter/smartbox-editor)](https://github.com/klaushofrichter/smartbox-editor/releases)
+[![PR checks](https://github.com/klaushofrichter/smartbox-editor/actions/workflows/pr-checks.yml/badge.svg)](https://github.com/klaushofrichter/smartbox-editor/actions/workflows/pr-checks.yml)
+[![Deploy](https://github.com/klaushofrichter/smartbox-editor/actions/workflows/deploy-pages.yml/badge.svg?branch=production)](https://github.com/klaushofrichter/smartbox-editor/actions/workflows/deploy-pages.yml)
+[![Dependabot](https://img.shields.io/badge/dependabot-enabled-025E8C?logo=dependabot&logoColor=white)](https://github.com/klaushofrichter/smartbox-editor/security/dependabot)
 
-Status: this repository has just been created. The editor is not built yet.
+<!-- The Dependabot badge is a static assertion: it says that .github/dependabot.yml is there, not what Dependabot found. -->
+<!-- No version numbers in this text: the release badge carries the version. -->
 
-This is an independent project. It is not affiliated with or endorsed by SONICAKE, and it contains no vendor
-software or data.
+An editor for the **SONICAKE Smart Box (QME-20)** guitar multi-effects pedal that runs in the browser. Connect the
+pedal by USB, open the page in Chrome or Edge, and edit presets, effects, the signal chain and the pedal's settings,
+and keep backups. Nothing to install, and nothing leaves your computer.
 
-## Licence
+**Open it: <https://klaushofrichter.github.io/smartbox-editor/>** — or
+[try it without a pedal](https://klaushofrichter.github.io/smartbox-editor/?demo=1) (a simulated pedal with made-up
+presets and effects).
 
-MIT, see [LICENSE](LICENSE).
+**Unofficial.** Not affiliated with or endorsed by SONICAKE, and it contains no vendor software or data. Product and
+model names are those of their owners and are used only to describe what the app works with. You use it at your own
+risk, without any warranty: see the [terms of use](TERMS.md).
+
+**Hardware status.** The messages the editor uses were verified on a Smart Box (firmware V1.0.5) by a native
+program, and Chrome receiving the pedal's messages is verified. **Sending from a browser has not been tried on a
+pedal yet**: everything the editor sends is so far tested only against a simulated pedal. The About panel shows the
+current status in detail.
+
+![The editor: preset list, signal chain, preset volume and tempo, and the DLY module's parameters](docs/screenshots/editor.png)
+
+## How to use it
+
+1. Connect the pedal to a computer by USB and switch it on. Close other programs that use it: two editors on one
+   pedal confuse each other.
+2. Open the page in Chrome or Edge and choose **Connect pedal**; allow "MIDI devices" when the browser asks.
+   Connecting reads the current preset, the settings and the preset names, and changes nothing.
+3. Before you change anything, open **Backups** and choose **Back up the pedal now**.
+4. Edit. Changes to effects are live on the pedal but not stored. **Save** stores the current sound in the current
+   user preset; the editor shows what changed and asks first.
+
+| Area | |
+|---|---|
+| Presets | The 100 presets (user P01–P50, factory F01–F50): select, step through; save and rename the current user preset; unsaved changes are marked, and switching away from them asks first |
+| Effects | The nine modules (NR, FX1, DRV, AMP, IR, EQ, FX2, DLY, RVB): on/off, effect and every parameter, in both directions (turn a knob on the pedal and the slider follows). Sync switches turn a time or rate into a note value. The AMP's amp models or Clone |
+| Chain | Move modules along the signal chain; DRV, AMP, IR and EQ move as one block |
+| Preset values | Preset volume, tempo, tap tempo |
+| Pedal settings | Master volume, brightness, input, record and monitor levels, USB record mode, re-amp, energy saving, the EXP/FS jack and its targets, power options. Collected first, then written after one question that lists them |
+| Tuner, looper, drums | Open and close the tuner and the looper screen; drum machine editor, play/stop, rhythm, volume. The pedal does not report their state: the editor shows what it last sent |
+| Backups | All 100 presets into one file (read requests only); open a backup and compare it with the pedal, preset by preset |
+| Tools | Review unsaved changes, a self-test (reads, optionally two live writes that are put back), the activity log with every message decoded |
+
+<img src="docs/screenshots/save.png" alt="Saving: the dialog lists what differs from the stored preset and asks for the name" width="700">
+
+### Not yet
+
+Left out on purpose until they are verified on a pedal: copying presets, importing preset files, restoring a backup
+to the pedal, IR and Clone uploads, saving or renaming a preset that is not the current one, looper transport,
+Bluetooth.
+
+### Effect names and ranges: the catalogue
+
+Which effects a module offers, and the range of each parameter, come from a catalogue. The pedal's own catalogue is
+its maker's data and is **not** in this repository.
+
+- The demo uses an **invented** catalogue (`src/lib/catalog/demo-catalog.json`): made-up effects, numbers and ranges.
+  It is never used with a real pedal.
+- A publishable catalogue, built from MIT-licensed [SonicMaster](https://github.com/Skyggedans/SonicMaster) data and
+  corrections verified on a pedal, is being prepared. When it is added as `src/lib/catalog/public-catalog.json` the
+  app uses it for real pedals and shows its attribution in About; nothing else has to change.
+- Until then, and for people who made their own: **About → Load a catalogue file…** keeps a catalogue file in your
+  browser. The format is described at the top of [`src/lib/catalog.ts`](src/lib/catalog.ts).
+- Without a catalogue a real pedal is shown with effect numbers and raw values; effects and parameters cannot be
+  changed then, while switches, chain, volume, tempo, presets, settings and backups work.
+
+## Browser support
+
+- **Chrome or Edge on a computer** (Windows, macOS, Linux): the page talks to the pedal over
+  [WebMIDI](https://developer.mozilla.org/docs/Web/API/Web_MIDI_API) with System Exclusive. Tried so far: Chrome on
+  macOS.
+- **Firefox and Safari** show the page with a note and the demo; they cannot connect (Safari has no WebMIDI,
+  Firefox's was never tried with the pedal).
+- **Phones** get a short "made for a computer" notice and the demo.
+- Light and dark theme (the system's, or the switch in the header); everything works with the keyboard.
+
+## Good to know
+
+- On the first visit a panel explains what the editor is and links the
+  [terms of use](https://klaushofrichter.github.io/smartbox-editor/terms.html) ([TERMS.md](TERMS.md)). Once accepted
+  (remembered in the browser, until the terms change) the ⓘ button shows it any time, with version, hardware status,
+  catalogue and thanks.
+- The editor never connects by itself and never sends a factory reset or a firmware update: the protocol library
+  cannot build those messages. Saving, renaming and settings ask first, every time.
+- If the pedal stops answering, the editor stops sending and says so; **Reconnect** leaves the MIDI port alone for a
+  few seconds and connects again.
+- The activity log (☰) shows every message in both directions, decoded, and can be saved as a text file: useful
+  when something does not work as expected.
+
+## Development
+
+```sh
+npm ci
+npm run dev           # http://localhost:5173/smartbox-editor/ (add ?demo=1 for the demo)
+npm test              # unit tests, and the protocol library's own tests
+npm run check         # type check
+npm run build && npm run preview   # the site as GitHub Pages serves it, under /smartbox-editor/
+npm run e2e           # browser tests on the built app: Chromium against a simulated pedal; Pixel, iPhone, Firefox without one
+npm run lighthouse    # Lighthouse on the built app
+npm run screenshots   # renders docs/screenshots/
+npm run test:links    # the addresses the app links to still answer (daily in CI, with a check of the published site)
+```
+
+Node 26 (`.nvmrc`). Type checking uses TypeScript 7 (`@typescript/native`, through `svelte-check --tsgo`); TypeScript
+6 is installed as `typescript` because svelte-check still needs it. The browser tests need
+`npx playwright install chromium firefox webkit` once.
+
+Branches: work on a feature branch, open a pull request to `main`; a release is a pull request from `main` to
+`production`. The checks `test`, `e2e` and `codeql` must pass. Every push to `production` publishes the app on GitHub
+Pages with a calendar version (`YYYY.MM.DD.N`, shown in the About panel and the footer) and records it as a GitHub
+release once the published page was seen with that version. Decisions are recorded in
+[docs/decisions.md](docs/decisions.md).
+
+### The protocol library
+
+`src/lib/protocol/` is a copy of the Smart Box protocol library: framing, messages, the send guard, the client that
+follows the pedal's conversation rules, the WebMIDI adapter and a simulated pedal ([its README](src/lib/protocol/README.md)).
+It is developed in a private research repository, where every message was checked on a pedal, and copied here
+unchanged:
+
+```sh
+node scripts/sync-protocol.mjs ../smartbox   # copies <checkout>/lib and records the commit and a hash per file
+node scripts/sync-protocol.mjs --check       # the copy is still what was synced (part of npm test)
+```
+
+Do not edit the files here; change the library, then sync. Nothing else of the research repository is copied.
+
+## License and attributions
+
+The source code is under the [MIT license](LICENSE). Using the app is subject to the [terms of use](TERMS.md).
+
+- The protocol library builds on what the open-source editor [SonicMaster](https://github.com/Skyggedans/SonicMaster)
+  (MIT license) published about the pedal's messages: the framing, the ranges of the global settings, and the names
+  of the footswitch and expression targets (`src/lib/protocol/constants.js` says where each comes from). The catalogue to come will
+  be built from SonicMaster's data as well, and will carry its own attribution.
+- Other public sources the library's README names were read for the protocol; none of their text or data is here.
+- No SONICAKE software, firmware, presets, images or manual text are part of this repository.

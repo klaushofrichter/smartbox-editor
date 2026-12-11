@@ -1,0 +1,99 @@
+# PR checks: test, e2e, codeql. `production` requires all three; they also run on pull requests to main, so
+# Dependabot's pull requests are checked.
+name: PR checks
+on:
+  pull_request:
+    branches: [main, production]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      # unit tests, and the protocol library's own tests
+      - run: npm test
+      - run: npm run check
+      - run: npm run build
+      # release notes render from this history (deploy-pages.yml runs the same script)
+      - name: Release notes render
+        run: scripts/release-notes.sh > /dev/null
+        env:
+          TAG: v0000.00.00.0
+          SERVED: 0000.00.00.0
+          PAGE_CODE: 200
+          TERMS_CODE: 200
+          CHECKED_AT: 1970-01-01T00:00:00Z
+      # High-severity advisories stop the job, development dependencies included (scripts/audit.mjs).
+      - run: node scripts/audit.mjs
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium firefox webkit
+      # The browsers' system libraries and fonts from apt: apt tries each file again and waits for dpkg's lock,
+      # which an earlier attempt's apt-get can still hold; the install is tried up to three times. Only this
+      # setup is retried, never a check.
+      - name: Browsers' system dependencies
+        timeout-minutes: 15
+        run: |
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nDPkg::Lock::Timeout "300";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-retries > /dev/null
+          for i in 1 2 3; do
+            timeout 270 npx playwright install-deps chromium firefox webkit && exit 0
+            echo "::warning::installing the browsers' system dependencies failed (attempt $i of 3)"
+            sleep $((i * 15))
+          done
+          exit 1
+      # Chromium: every flow against the simulated pedal. Pixel, iPhone (WebKit) and Firefox: the page without a
+      # pedal. axe-core in both themes is part of it (e2e/a11y.spec.ts). No retries: a flaky test fails.
+      - run: npm run e2e
+      # Performance at least 90 (median of three), accessibility, best practices and SEO at 100.
+      - run: npm run lighthouse
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results
+          path: |
+            test-results
+            lighthouse-out
+          retention-days: 14
+
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      actions: read # codeql-action reads the run's own metadata
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript, actions
+      - uses: github/codeql-action/analyze@v4
+        with:
+          # No upload: the gate below decides, with the accepted findings in .github/codeql-accepted.tsv.
+          upload: never
+          output: sarif-results
+      # The analyze action never fails the job on findings; this does. Zero findings, or accepted in the file.
+      - run: .github/scripts/codeql-gate.sh sarif-results

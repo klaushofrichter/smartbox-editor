@@ -1,0 +1,148 @@
+// Tuner, looper and drums by control change; backups; the self-test and the activity log.
+import type { Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { PERSISTENT, connect, expect, receivedOpcodes, test } from './helpers';
+
+const sim = <T>(page: Page, expression: string) => page.evaluate(`window.__pedal.sim.${expression}`) as Promise<T>;
+const controlChanges = (page: Page) => page.evaluate(() => window.__pedal!.sim.received.filter((r) => r.kind === 'control-change').map((r) => r.bytes));
+
+test('tuner, looper screen and drum machine: sent as control changes, shown as "last sent"', async ({ page }) => {
+  await connect(page);
+  await page.getByRole('button', { name: 'Tuner, looper and drums' }).click();
+  const tools = page.getByRole('dialog', { name: 'Tuner, looper and drums' });
+  await expect(tools).toContainText('State not reported by the pedal');
+  await expect(tools.getByTestId('tuner-state')).toHaveText('nothing sent yet');
+
+  await tools.getByRole('button', { name: 'Open the tuner' }).click();
+  await expect(tools.getByTestId('tuner-state')).toHaveText('last sent: open');
+  expect(await sim(page, 'tunerOpen')).toBe(true);
+  await tools.getByRole('button', { name: 'Close the tuner' }).click();
+  await expect(tools.getByTestId('tuner-state')).toHaveText('last sent: close');
+  expect(await sim(page, 'tunerOpen')).toBe(false);
+
+  await tools.getByRole('button', { name: 'Open the looper screen' }).click();
+  await expect(tools.getByTestId('looper-state')).toHaveText('last sent: open');
+  expect(await sim(page, 'looperOpen')).toBe(true);
+
+  // rhythm and volume wait for the drum editor, as they were tried on the pedal
+  await expect(tools.getByLabel('Rhythm')).toBeDisabled();
+  await expect(tools.getByRole('slider', { name: 'Drum volume' })).toBeDisabled();
+  await tools.getByRole('button', { name: 'Open the drum editor' }).click();
+  await expect(tools.getByTestId('drum-editor-state')).toHaveText('last sent: open');
+  await tools.getByLabel('Rhythm').selectOption({ label: 'Metro 6/8' });
+  await tools.getByRole('slider', { name: 'Drum volume' }).fill('36');
+  await tools.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(tools.getByTestId('drum-play-state')).toHaveText('last sent: play');
+  await expect.poll(() => sim(page, 'drums')).toEqual({ editorOpen: true, playing: true, rhythm: 7, volume: 36 });
+  await tools.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect.poll(() => sim(page, 'drums.playing')).toBe(false);
+
+  expect(await controlChanges(page)).toEqual([
+    [0xb0, 58, 127], [0xb0, 58, 0], [0xb0, 59, 127], [0xb0, 92, 127], [0xb0, 94, 7], [0xb0, 95, 36], [0xb0, 93, 127], [0xb0, 93, 0],
+  ]);
+  // what is done on the pedal itself stays invisible: the line keeps saying what was sent
+  await page.evaluate(() => window.__pedal!.sim.hand.setTuner(true));
+  await expect(tools.getByTestId('tuner-state')).toHaveText('last sent: close');
+});
+
+test('backup: all 100 presets into a file with read requests only; the file compares equal with the pedal', async ({ page }) => {
+  await connect(page);
+  const before = (await receivedOpcodes(page)).length;
+  await page.getByRole('button', { name: 'Backups' }).click();
+  const backups = page.getByRole('dialog', { name: 'Backups' });
+  const [download] = await Promise.all([page.waitForEvent('download'), backups.getByRole('button', { name: 'Back up the pedal now' }).click()]);
+  expect(download.suggestedFilename()).toMatch(/^smartbox-backup-\d{4}-\d{2}-\d{2}-\d{4}\.json$/);
+  const file = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  expect(file).toMatchObject({ format: 'smartbox-editor-backup', version: 1, app: 'development build' });
+  expect(file.firmware).toMatch(/^V\d/);
+  expect(file.presets).toHaveLength(100);
+  expect(file.presets[57]).toMatchObject({ index: 57, name: 'Wide Glass' });
+  expect(file.presets[57].preset).toEqual(await sim(page, 'presets[57].preset'));
+  await expect(backups.getByRole('status')).toContainText(`Saved ${download.suggestedFilename()} with 100 presets`);
+  expect((await receivedOpcodes(page)).slice(before)).toEqual(Array(100).fill('12 4F'));
+
+  // the backup just read is shown and can be compared
+  await expect(backups.getByRole('list', { name: 'Presets in the backup' }).getByRole('listitem')).toHaveCount(100);
+  await backups.getByRole('button', { name: 'Compare with the pedal' }).click();
+  await expect(backups).toContainText('The pedal holds the same 100 presets as this backup.');
+
+  // something changes on the pedal; the same file, opened from disk, shows what
+  await page.evaluate(() => {
+    const { presets } = window.__pedal!.sim;
+    presets[2].name = 'Changed';
+    presets[2].preset.bpm = 200;
+    presets[40].preset.values[3][0] = 99;
+  });
+  await backups.getByLabel('Open a backup file…').setInputFiles({ name: 'my-backup.json', mimeType: 'application/json', buffer: readFileSync(await download.path()) });
+  await expect(backups.getByRole('heading', { name: 'my-backup.json' })).toBeVisible();
+  await backups.getByRole('button', { name: 'Compare with the pedal' }).click();
+  await expect(backups).toContainText('2 of 100 presets differ from the pedal.');
+  const p03 = backups.locator('details', { hasText: 'P03' });
+  await expect(p03).toContainText('P03 · Blue Glass (on the pedal: Changed) · 2 differences');
+  await p03.locator('summary').click();
+  await expect(p03.getByRole('row', { name: /Tempo/ })).toContainText('200 BPM');
+  await expect(backups.locator('details', { hasText: 'P41' })).toContainText('1 difference');
+  expect((await receivedOpcodes(page)).filter((op) => PERSISTENT.includes(op))).toEqual([]);
+  expect(new Set((await receivedOpcodes(page)).slice(before))).toEqual(new Set(['12 4F']));
+});
+
+test('backup: a file that is not a backup is refused; reading can be stopped', async ({ page }) => {
+  await connect(page);
+  await page.getByRole('button', { name: 'Backups' }).click();
+  const backups = page.getByRole('dialog', { name: 'Backups' });
+  await backups.getByLabel('Open a backup file…').setInputFiles({ name: 'notes.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":1}') });
+  await expect(backups.getByRole('alert')).toHaveText('notes.json: the file is not a Smart Box Editor backup');
+
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  await backups.getByRole('button', { name: 'Back up the pedal now' }).click();
+  await expect(backups.getByRole('progressbar')).toBeVisible();
+  await backups.getByRole('button', { name: 'Stop' }).click();
+  await expect(backups.getByRole('alert')).toHaveText('The backup was not finished; no file was written.');
+  await expect(backups.getByRole('progressbar')).toBeHidden();
+  expect(downloads).toBe(0);
+  expect((await receivedOpcodes(page)).filter((op) => op === '12 4F').length).toBeLessThan(100);
+});
+
+test('self-test: reads only, or reads and two live writes that are put back', async ({ page }) => {
+  await connect(page);
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  const before = (await receivedOpcodes(page)).length;
+  await page.getByRole('button', { name: 'Self-test: reads', exact: true }).click();
+  const results = page.getByRole('list', { name: 'Self-test results' });
+  await expect(results.getByRole('listitem')).toHaveCount(6);
+  await expect(results).toContainText('PASS Live buffer, read twice: 10 modules, volume 60, 90 BPM');
+  await expect(results).toContainText('PASS Stored preset P01: "Warm Glass"');
+  await expect(results).toContainText('SKIP Live writes: not asked for');
+  await expect(results).not.toContainText('FAIL');
+  expect((await receivedOpcodes(page)).slice(before).every((op) => op.startsWith('12 '))).toBe(true);
+
+  await page.getByRole('button', { name: 'Self-test: reads and live writes' }).click();
+  await expect(results.getByRole('listitem')).toHaveCount(7);
+  await expect(results).toContainText('PASS Preset volume, set and put back: 60 → 61 → 60');
+  await expect(results).toContainText('PASS Tempo, set and put back: 90 → 91 → 90 BPM');
+  expect(await page.evaluate(() => [window.__pedal!.sim.live.volume, window.__pedal!.sim.live.bpm])).toEqual([60, 90]);
+  expect((await receivedOpcodes(page)).filter((op) => PERSISTENT.includes(op))).toEqual([]);
+  await expect(page.getByRole('log')).toContainText('Self-test: 7 passed, 0 failed.');
+});
+
+test('the activity log: decoded messages, saved as a text file, cleared', async ({ page }) => {
+  await connect(page);
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  await expect(page.getByRole('button', { name: 'Activity log and self-test' })).toHaveAttribute('aria-expanded', 'true');
+  const log = page.getByRole('log');
+  await page.locator('.panel').getByRole('switch', { name: 'AMP on' }).click();
+  await expect(log).toContainText('AMP off');
+  await expect(log).toContainText('report: the preset has unsaved changes');
+  await expect(log.locator('.entry', { hasText: 'AMP off' }).locator('code')).toHaveText('11 49 03 00 00 00 00 00 00 00');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save log' }).click()]);
+  expect(download.suggestedFilename()).toBe('smartbox-editor-log.txt');
+  const text = readFileSync(await download.path(), 'utf8');
+  expect(text).toContain('Smart Box Editor development build');
+  expect(text).toMatch(/→ 12 43 {2}read: which preset is current/);
+  expect(text).toMatch(/← 14 08 00 {2}acknowledged/);
+  await page.getByRole('button', { name: 'Clear log' }).click();
+  await expect(log).toContainText('Nothing yet');
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  await expect(log).toBeHidden();
+});

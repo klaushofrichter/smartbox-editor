@@ -1,0 +1,56 @@
+# Guidance for Claude
+
+This repository is the Smart Box Editor: a public web app (Svelte 5, Vite, TypeScript) that edits a SONICAKE Smart
+Box (QME-20) over WebMIDI, published on GitHub Pages. Read `docs/decisions.md` first; decisions marked Klaus are
+binding. Record new decisions there (SB-nnn, same format) in the same pull request.
+
+## Safety (binding, SB-005)
+
+- Never send a factory reset, a firmware or update command, or unknown bytes. Everything goes through the protocol
+  library's client and its send guard (`src/lib/protocol/`); the app builds no bytes and never uses
+  `untestedOnHardware`.
+- `src/lib/protocol/` is a copy. Do not edit it: change the library in the research repository, then
+  `node scripts/sync-protocol.mjs <checkout>`. `npm test` fails when the copy differs from `src/lib/protocol.synced.json`.
+- What overwrites stored data (save, rename, global settings) asks the user first in a dialog, every time, and only
+  its yes passes `confirm`. The `confirm: true` calls live in `src/lib/store.svelte.ts` only; `store.test.ts` checks it.
+- Connecting does the four reads and nothing else, and only after a click. Every write is caused by a user action.
+- Not in the app, until a decision says otherwise: copy, import, IR or Clone upload, saving or renaming a preset that
+  is not current, restoring a backup.
+- Sending from a browser is untested on the pedal. When that changes, update `src/lib/hardware.ts` (the "Hardware
+  status" in About), the README and a decision.
+
+## No vendor data (binding, SB-003)
+
+- No vendor catalogue, images, manual text, preset names of the pedal or research evidence in this repository. The
+  research repository is private: copy nothing from it but `lib/`.
+- The demo catalogue is invented and marked so. It is never used with a real pedal (SB-004).
+- No model identifiers anywhere in the repository; the two trailer lines of a commit are the only exception.
+
+## Conventions
+
+- Branches: feature branch → pull request into `main`; a release is a pull request `main` → `production`. Pages
+  deploys from `production` only. Do not push to either directly.
+- Conventional Commits; the subject says what changed for the user. Release notes are made from the commit messages
+  (`scripts/release-notes.sh`), so write bodies that read well there.
+- Workflows keep their names and job names (`test`, `e2e`, `codeql`; `build`, `deploy`; `links`): branch protection
+  and the badges refer to them.
+- No retries-as-pass and no skipped tests. A flaky test is a failure to fix at its cause.
+- Wording: plain sentences, as in ge150pro-editor. "Pedal", "preset", "module", "effect", "live" versus "stored".
+
+## Testing
+
+```sh
+npm ci
+npm test              # vitest (store, catalogue, diff, backups, log) and the library's own tests (node --test)
+npm run check         # svelte-check with TypeScript 7
+npm run build
+npm run e2e           # Playwright: chromium (all flows, simulated pedal behind WebMIDI), pixel, iphone, firefox
+npm run lighthouse    # the built site: performance ≥ 90, the other categories 100
+npm run screenshots   # docs/screenshots/
+node scripts/audit.mjs
+```
+
+The browsers come from `npx playwright install chromium firefox webkit`. The simulated pedal for the browser tests
+is `e2e/fake-midi.entry.ts` (the library's `sim/pedal.js` behind a replaced `navigator.requestMIDIAccess`); every test
+ends by checking that the pedal was sent nothing dangerous, nothing it rejected and nothing against the conversation
+rules (`e2e/helpers.ts`). Node 26 (`.nvmrc`).

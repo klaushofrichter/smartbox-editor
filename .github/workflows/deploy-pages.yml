@@ -1,0 +1,84 @@
+# A push to production builds the app and publishes it on GitHub Pages, with a calendar version (YYYY.MM.DD.N, the
+# day in America/Chicago) shown in the app and recorded as a GitHub release. The release is made only after the
+# published page was seen with that version; its notes say what was seen (scripts/release-notes.sh).
+# Two jobs, as in GitHub's Pages starter workflow: a separate deploy job starts after the upload is complete.
+name: Deploy to GitHub Pages
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the release tags, for the version
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Version
+        id: version
+        run: |
+          day=$(TZ=America/Chicago date +%Y.%m.%d)
+          n=$(git tag -l "v$day.*" | wc -l)
+          echo "version=$day.$((n + 1))" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+        env:
+          VITE_APP_VERSION: ${{ steps.version.outputs.version }}
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # the release
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v5
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the commits since the previous release, for the notes
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      # The published page and terms answer 200 and carry this build's version (waits for Pages to serve it).
+      - name: Check the published site
+        id: smoke
+        run: node scripts/live-check.mjs
+        env:
+          EXPECT_VERSION: ${{ needs.build.outputs.version }}
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SERVED: ${{ steps.smoke.outputs.served }}
+          PAGE_CODE: ${{ steps.smoke.outputs.page_code }}
+          TERMS_CODE: ${{ steps.smoke.outputs.terms_code }}
+          CHECKED_AT: ${{ steps.smoke.outputs.checked_at }}
+        run: |
+          TAG="v$VERSION" scripts/release-notes.sh > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

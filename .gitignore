@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.DS_Store
+test-results/
+playwright-report/
+.svelte-check/
+# built for the browser tests (e2e/global-setup.ts)
+e2e/.build/
+# Lighthouse reports of the last run
+lighthouse-out/

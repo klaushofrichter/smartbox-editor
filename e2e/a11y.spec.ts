@@ -1,0 +1,124 @@
+// Accessibility of every screen, in the light and in the dark theme: axe-core's WCAG 2.2 AA rules find nothing.
+// And the keyboard alone is enough to use the editor.
+import { currentPreset, expect, expectAccessible, openDemo, presetButton, returning, test } from './helpers';
+
+test('the first visit', async ({ page, isMobile }) => {
+  await page.goto('./');
+  if (isMobile) {
+    await expect(page.getByText('Made for a computer')).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole('button', { name: 'Show the demo' }).click();
+  }
+  await expect(page.getByRole('dialog', { name: 'Smart Box Editor' })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('the start screen', async ({ page, isMobile }) => {
+  await returning(page);
+  await page.goto('./');
+  if (isMobile) {
+    await page.getByRole('button', { name: 'Show the demo' }).click();
+    await page.getByRole('button', { name: 'Leave the demo' }).click();
+  }
+  await expect(page.getByRole('heading', { name: 'Connect the Smart Box' })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('the editor with every kind of control', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
+  await expectAccessible(page); // AMP: sliders, the two sides
+  await page.locator('.chain .mod', { hasText: 'DLY' }).click();
+  await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Twin Echo' });
+  await page.locator('.panel').getByRole('switch', { name: 'Sync' }).click();
+  await expect(page.locator('.panel')).toContainText('Sync is on');
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  await page.getByRole('button', { name: 'Self-test: reads', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'Self-test results' }).getByRole('listitem')).toHaveCount(6);
+  await expectAccessible(page); // unsaved mark, switches, choices, the log and the self-test
+});
+
+for (const [button, title] of [
+  ['Pedal settings', 'Pedal settings'],
+  ['Tuner, looper and drums', 'Tuner, looper and drums'],
+  ['About, hardware status and terms of use', 'Smart Box Editor'],
+]) {
+  test(`the panel "${title}"`, async ({ page, isMobile }) => {
+    await openDemo(page, isMobile);
+    await page.getByRole('button', { name: button }).click();
+    await expect(page.getByRole('dialog', { name: title })).toBeVisible();
+    await expectAccessible(page);
+  });
+}
+
+test('backups, with a comparison', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
+  await page.getByRole('button', { name: 'Backups' }).click();
+  const backups = page.getByRole('dialog', { name: 'Backups' });
+  const [download] = await Promise.all([page.waitForEvent('download'), backups.getByRole('button', { name: 'Back up the pedal now' }).click()]);
+  await download.path();
+  await backups.getByRole('button', { name: 'Compare with the pedal' }).click();
+  await expect(backups).toContainText('The pedal holds the same 100 presets as this backup.');
+  await expectAccessible(page);
+});
+
+test('the questions before saving, renaming, writing settings and discarding', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
+  await page.getByRole('button', { name: 'Increase Preset volume' }).click();
+  await page.getByRole('button', { name: 'Save preset' }).click();
+  await expect(page.getByRole('dialog', { name: 'Save P01' })).toBeVisible();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Rename preset' }).click();
+  await expect(page.getByRole('dialog', { name: 'Rename P01' })).toBeVisible();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await presetButton(page, 'P02').click();
+  await expect(page.getByRole('dialog', { name: 'Unsaved changes' })).toBeVisible();
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Pedal settings' }).click();
+  await page.getByLabel('USB records').selectOption({ label: 'Dry signal' });
+  await page.getByRole('button', { name: 'Write 1 change to the pedal…' }).click();
+  await expect(page.getByRole('dialog', { name: 'Write settings to the pedal' })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('the terms of use', async ({ page }) => {
+  await page.goto('./terms.html');
+  await expect(page.getByRole('heading', { name: 'Terms of use', level: 1 })).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('the keyboard alone: open the demo, change a preset and a value, save with the dialog', async ({ page, isMobile }) => {
+  await returning(page);
+  await page.goto('./');
+  const start = page.getByRole('button', { name: isMobile ? 'Show the demo' : 'Try without a pedal' }).first();
+  await start.focus();
+  await page.keyboard.press('Enter');
+  await expect(currentPreset(page)).toContainText('P01');
+  // every control has a visible focus mark
+  await presetButton(page, 'P02').focus();
+  expect(await presetButton(page, 'P02').evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
+  await page.keyboard.press('Enter');
+  await expect(currentPreset(page)).toContainText('P02');
+  // the order of the page: after the preset list comes what the preset holds
+  await page.getByRole('slider', { name: 'Preset volume' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('slider', { name: 'Preset volume' })).toHaveValue('62');
+  await page.getByRole('button', { name: 'Save preset' }).focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Save P02' });
+  await expect(dialog).toBeVisible();
+  // the focus is inside the dialog and stays there
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press('Tab');
+    // inside the dialog, or on the browser's own controls (the page then has no focused element)
+    expect(await page.evaluate(() => document.activeElement === document.body || !!document.activeElement?.closest('dialog'))).toBe(true);
+  }
+  await dialog.getByLabel('Name on the pedal').focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('Keys only');
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(currentPreset(page)).toHaveText('P02 Keys only');
+});
