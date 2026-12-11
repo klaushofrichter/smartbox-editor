@@ -1,0 +1,38 @@
+{
+  "name": "smartbox-editor",
+  "private": true,
+  "license": "MIT",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A browser editor for the SONICAKE Smart Box (QME-20): presets, effects, signal chain, settings, backups. Unofficial.",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json --tsgo",
+    "test": "vitest run && node --test \"src/lib/protocol/**/*.test.js\"",
+    "test:links": "node scripts/check-links.mjs",
+    "test:live": "node scripts/live-check.mjs",
+    "e2e": "playwright test --project=chromium --project=pixel --project=iphone --project=firefox",
+    "screenshots": "playwright test --project=screenshots",
+    "lighthouse": "node scripts/lighthouse.mjs",
+    "sync-protocol": "node scripts/sync-protocol.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.0",
+    "@playwright/test": "^1.65.2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/node": "^26.6.12",
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "chrome-launcher": "^1.2.3",
+    "lighthouse": "^13.0.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}
