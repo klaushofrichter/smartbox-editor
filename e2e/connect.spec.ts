@@ -99,9 +99,12 @@ test('the cable is pulled and put back: what was read stays, marked as not conne
   await connect(page, { current: 6 });
   await page.getByRole('button', { name: 'Increase Preset volume' }).click(); // a live write, acknowledged
   await expect(currentPreset(page)).toContainText('*');
-  const before = (await receivedOpcodes(page)).length;
+  await expect(page.getByRole('slider', { name: 'Preset volume' })).toHaveValue('67');
 
   await page.evaluate(() => window.__pedal!.unplug());
+  // counted with the cable out: the write's read-back and the read after the pedal's report may still have been on
+  // their way a moment ago, and are not the reconnect's
+  const before = (await receivedOpcodes(page)).length;
   const banner = page.getByTestId('unplugged');
   await expect(banner).toContainText(notConnected);
   await expect(banner).toHaveRole('alert');
