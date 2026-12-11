@@ -11,8 +11,19 @@ export function openFirmware(path) {
     if (s.size && s.off + s.size <= f.length) sections.push(s);
   }
   const z = f.indexOf(0, 0x0c);
-  const version = f[0x1c] === 0x56 ? `V${f[0x1d]}.${f[0x1e]}.${f[0x1f]}` : null;
-  return { f, dv, sections, name: f.subarray(0x0c, z).toString('latin1'), version };
+  return { f, dv, sections, name: f.subarray(0x0c, z).toString('latin1'), version: firmwareVersion(f) };
+}
+
+/**
+ * The version as the firmware shows it, e.g. "V1.0.6": the one text of the form `V<digit>.<digit>.<digit>`
+ * followed by a zero byte. The header field at 0x1C read "V", 1, 0, 5 in V1.0.5 but holds other bytes in
+ * V1.0.6, so it is only the fallback. null when neither gives one answer.
+ */
+export function firmwareVersion(f) {
+  const found = new Set(f.toString('latin1').match(/V\d\.\d\.\d(?=\0)/g) ?? []);
+  if (found.size === 1) return [...found][0];
+  if (found.size === 0 && f[0x1c] === 0x56) return `V${f[0x1d]}.${f[0x1e]}.${f[0x1f]}`;
+  return null;
 }
 
 const PRESET_LENGTH = 0x198;
