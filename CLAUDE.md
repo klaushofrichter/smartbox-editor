@@ -17,16 +17,25 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
 - A copy leaves the pedal's live sound alone. The editor never selects a preset by itself after one (SB-019).
 - Connecting does the four reads and nothing else, whoever starts it. The first connection needs a click (the
   browser asks for MIDI there); after that the editor connects by itself when the page opens or the pedal is plugged
-  in, like ge150pro-editor (SB-015): at most once per plugging-in, never before the port's six-second rest, never
-  into a pedal that went silent while plugged in, and a lost connection sends nothing more. Keep it that way: no
-  timer that retries. Every write is caused by a user action.
+  in, like ge150pro-editor (SB-015): at most once per plugging-in, never before the port's six-second rest (counted
+  from when the editor closed or lost the port, not from its return: SB-025), never into a pedal that went silent
+  while plugged in, and a lost connection sends nothing more. Keep it that way: no timer that retries, and no
+  polling either: what the pedal does not report (the global settings) is read when its panel opens (SB-026).
+  Every write is caused by a user action.
 - Not in the app, until a decision says otherwise: import, IR or Clone upload, saving or renaming a preset that is
   not current, restoring a backup.
-- From a browser, on a pedal (SB-017): connecting, following the pedal, the self-test's reads, and the writes
-  `11 42`, `11 43`, `11 47`, `11 48`, `11 49`, `11 4A`, `11 4C` are verified, with the tuner, looper-screen and drum
-  buttons. Simulator only so far: copy, the looper controls, chain order, footswitch assignment, global settings and
-  backups from the editor, connecting by itself. When that changes, update `src/lib/hardware.ts` (the "Hardware
-  status" in About), the README and a decision.
+- From a browser, on a pedal (SB-017, SB-024): connecting, also by itself, following the pedal (a knob turned by
+  hand included), the self-test's reads, and the writes `11 42`, `11 43`, `11 44`, `11 47`, `11 48`, `11 49`,
+  `11 4A`, `11 4C` and one global setting (`11 11`) are verified, with the tuner, looper-screen and drum buttons,
+  a backup, and the question before unsaved changes are left. Replug: works, but the pedal can stop answering
+  after a replug until it is switched off and on (seen once in two). Simulator only so far: copy, the looper
+  controls, drum rhythm and volume with the drum editor closed, footswitch assignment (SB-027), and the three
+  states of the unsaved-changes button. When that changes, update `src/lib/hardware.ts` (the "Hardware status" in
+  About), the README and a decision.
+- A pedal that stops answering gets the calm banner with three remedies in this order: Reconnect, switch the pedal
+  off and on, restart the browser (`src/lib/silence.ts`, SB-024).
+- Footswitch assignment is a live write, one module on one footswitch at a time; the footswitch mode is not in the
+  app (SB-027).
 - What the pedal never reports (tuner, looper, drums) is shown as "last sent", never as the pedal's state (SB-008,
   SB-018). Unsaved changes are shown only when known (SB-020).
 - The library refuses a parameter number the current effect does not have and a value outside its range, with no
