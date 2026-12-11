@@ -96,6 +96,26 @@ test('the questions before saving, renaming, writing settings and discarding', a
   await expectAccessible(page);
 });
 
+test('the questions before copying a preset and deleting the loop', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
+  await page.getByRole('button', { name: 'Copy F02 to…' }).click();
+  const copy = page.getByRole('dialog', { name: 'Copy F02 to…' });
+  await expect(copy).toBeVisible();
+  await expectAccessible(page); // no destination chosen yet
+  await copy.getByLabel('Copy onto').selectOption({ index: 1 });
+  await expect(copy.getByTestId('copy-warning')).toContainText('P01 is the current preset');
+  await expectAccessible(page);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Tuner, looper and drums' }).click();
+  const tools = page.getByRole('dialog', { name: 'Tuner, looper and drums' });
+  await tools.getByRole('button', { name: 'Pre (before the effects)' }).click();
+  await expect(tools.getByTestId('looper-placement-state')).toHaveText('last sent: Pre');
+  await expectAccessible(page); // a pressed placement, "last sent"
+  await tools.getByRole('button', { name: 'Delete the loop…' }).click();
+  await expect(page.getByRole('dialog', { name: 'Delete the loop' })).toBeVisible();
+  await expectAccessible(page);
+});
+
 test('the terms of use', async ({ page }) => {
   await page.goto('./terms.html');
   await expect(page.getByRole('heading', { name: 'Terms of use', level: 1 })).toBeVisible();

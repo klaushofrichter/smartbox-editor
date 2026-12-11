@@ -7,11 +7,12 @@
 //   verified on the pedal (specification sections 5, 7 and 9), within the verified ranges.
 // - The never-send list (never.js) is checked first and separately, so that a later edit of the allow-list cannot
 //   let those messages through.
-// - Persistent writes (save, rename, global settings: they survive a power cycle) need `{ confirm: true }`.
+// - Persistent writes (save, copy, rename, global settings: they survive a power cycle) need `{ confirm: true }`,
+//   and so does the one control change that erases something the user made (64, looper delete).
 // - Host messages are single frames. A multi-part frame from the host is refused: the only multi-part messages a
 //   host could send are imports and uploads, which this library does not implement.
 
-import { hexBytes, readU32, readI32, readF32, toBytes } from './bytes.js';
+import { hexBytes, readU16, readU32, readI32, readF32, toBytes } from './bytes.js';
 import { decodeFrame, encodeFrame, MidiSplitter, MAX_FRAME_DATA } from './framing.js';
 import { neverSendReason, FORBIDDEN_COUNT } from './never.js';
 import {
@@ -103,6 +104,13 @@ const ALLOWED = new Map([
     name: 'save preset',
     check: (d) => d.length === 19 && readU32(d, 2) < USER_PRESET_COUNT && validNameField(d, 6) && d[16] === 0 && d[17] === 0 && d[18] === 0,
   }],
+  [0x114b, {
+    // Destination, then source, 16 bits each (section 9). The destination is a user preset; copying a preset onto
+    // itself is refused, since it could only be a mistake.
+    risk: 'persistent',
+    name: 'copy preset',
+    check: (d) => d.length === 6 && readU16(d, 2) < USER_PRESET_COUNT && readU16(d, 4) < PRESET_COUNT && readU16(d, 2) !== readU16(d, 4),
+  }],
   [0x114c, { risk: 'persistent', name: 'rename preset', check: (d) => d.length === 16 && readU32(d, 2) < USER_PRESET_COUNT && validNameField(d, 6) }],
 ]);
 
@@ -160,19 +168,21 @@ export function assertMessageAllowed(message, options = {}) {
 }
 
 /**
- * Three plain MIDI bytes: a verified control change on channel 1 with an allowed value.
+ * Three plain MIDI bytes: a verified control change on channel 1 with an allowed value. `needsConfirm` is true
+ * for one that erases something the user made (64, looper delete): it is sent only with `{ confirm: true }`.
  * @param {ArrayLike<number>} bytes
- * @returns {{ allowed: boolean, reason: string, name: string }}
+ * @returns {{ allowed: boolean, reason: string, name: string, needsConfirm: boolean }}
  */
 export function classifyControlChange(bytes) {
-  if (bytes.length !== 3) return { allowed: false, reason: 'a control change is three bytes', name: '' };
-  if (bytes[0] !== CC_STATUS) return { allowed: false, reason: 'only control changes on MIDI channel 1 (status B0) are verified', name: '' };
-  const cc = CONTROL_CHANGES[bytes[1]];
-  if (!cc) return { allowed: false, reason: `control change ${bytes[1]} is not on the allow-list`, name: '' };
+  const refuse = (reason, name = '') => ({ allowed: false, reason, name, needsConfirm: false });
+  if (bytes.length !== 3) return refuse('a control change is three bytes');
+  if (bytes[0] !== CC_STATUS) return refuse('only control changes on MIDI channel 1 (status B0) are verified');
+  const cc = Object.hasOwn(CONTROL_CHANGES, bytes[1]) ? CONTROL_CHANGES[bytes[1]] : null;
+  if (!cc) return refuse(`control change ${bytes[1]} is not on the allow-list`);
   const value = bytes[2];
   const ok = cc.only ? cc.only.includes(value) : value >= cc.range[0] && value <= cc.range[1];
-  if (!ok) return { allowed: false, reason: `control change ${bytes[1]} (${cc.name}): value ${value} is not allowed`, name: cc.name };
-  return { allowed: true, reason: '', name: cc.name };
+  if (!ok) return refuse(`control change ${bytes[1]} (${cc.name}): value ${value} is not allowed`, cc.name);
+  return { allowed: true, reason: '', name: cc.name, needsConfirm: cc.confirm === true };
 }
 
 /**
@@ -226,6 +236,9 @@ export function assertWireAllowed(bytes, options = {}) {
     } else if (item.type === 'midi') {
       const verdict = classifyControlChange(item.bytes);
       if (!verdict.allowed) throw new GuardError(`refused: ${verdict.reason} (${hexBytes(item.bytes)})`, 'not-allowed');
+      if (verdict.needsConfirm && options.confirm !== true) {
+        throw new GuardError(`refused: ${verdict.name} erases what it names; pass { confirm: true } after asking the user`, 'needs-confirm');
+      }
       out.push({ kind: 'control-change', risk: 'live', data: item.bytes });
     } else {
       throw new GuardError(`refused: not a MIDI message: ${hexBytes(item.bytes.subarray(0, 8))}`, 'malformed');

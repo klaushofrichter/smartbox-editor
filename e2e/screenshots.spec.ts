@@ -90,6 +90,30 @@ test('backups', async ({ page }) => {
   await shot(page, 'backups');
 });
 
+test('looper', async ({ page }) => {
+  await openDemo(page, false);
+  await page.getByRole('button', { name: 'Tuner, looper and drums' }).click();
+  const looper = page.getByRole('dialog', { name: 'Tuner, looper and drums' }).getByRole('region', { name: 'Looper' });
+  await looper.getByRole('button', { name: 'Open the looper screen' }).click();
+  await looper.getByRole('slider', { name: 'Record volume' }).fill('80');
+  await looper.getByRole('slider', { name: 'Play volume' }).fill('90');
+  await looper.getByRole('button', { name: 'Post (after the effects)' }).click();
+  await looper.getByRole('button', { name: 'Record', exact: true }).click();
+  await looper.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(looper.getByTestId('looper-transport-state')).toHaveText('last sent: play');
+  await page.mouse.move(700, 880);
+  await shot(page, 'looper');
+});
+
+test('copy', async ({ page }) => {
+  await openDemo(page, false);
+  await page.getByRole('button', { name: 'Copy F12 to…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Copy F12 to…' });
+  await dialog.getByLabel('Copy onto').selectOption({ index: 8 });
+  await expect(dialog.getByTestId('copy-warning')).toBeVisible();
+  await shot(page, 'copy');
+});
+
 test('activity', async ({ page }) => {
   await connect(page);
   await page.getByRole('button', { name: 'Activity log and self-test' }).click();

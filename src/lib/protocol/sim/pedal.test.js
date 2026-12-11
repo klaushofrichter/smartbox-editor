@@ -288,6 +288,46 @@ test('a factory preset is not overwritten by save or rename', async () => {
   assert.equal(pedal.ignored.length, 2);
 });
 
+test('11 4B copies a stored preset onto a user preset, name included: the acknowledgement only, and the live buffer stays', async () => {
+  const { hex, ask, pedal, live } = bench();
+  await hex('11 43 53 00 00 00'); // F34 current, as in the test on the hardware
+  const [buffer, current] = [await live(), pedal.current];
+  assert.notDeepEqual(pedal.presets[49], pedal.presets[50]);
+  // no 12 1B 02, although the name directory changes (specification section 9)
+  assert.deepEqual(await hex('11 4B 31 00 32 00'), [ACK]);
+  assert.deepEqual(pedal.presets[49], pedal.presets[50]);
+  assert.deepEqual(await ask('12 4F 31 00 00 00'), await ask('12 4F 32 00 00 00'));
+  assert.equal(parsePedalMessage((await ask('12 40'))[0]).names[49], 'Sim 01');
+  assert.deepEqual([await live(), pedal.current, pedal.dirty], [buffer, current, false]);
+  // a user preset as source, and the copy is a copy: changing one later leaves the other
+  assert.deepEqual(await hex('11 4B 00 00 31 00'), [ACK]);
+  pedal.presets[49].name = 'Other';
+  assert.equal(pedal.presets[0].name, 'Sim 01');
+  assert.deepEqual(pedal.rejected, []);
+});
+
+test('11 4B onto the current preset leaves the live buffer and the change mark as they are', async () => {
+  const { hex, pedal, live } = bench();
+  await hex('11 42 01 20 01 00 3D'); // an unsaved change on P01, the current preset
+  const buffer = await live();
+  assert.deepEqual(await hex('11 4B 00 00 3A 00'), [ACK]);
+  assert.deepEqual(pedal.presets[0], pedal.presets[58]);
+  assert.deepEqual([await live(), pedal.current, pedal.dirty], [buffer, 0, true]);
+  // selecting the preset again loads what was copied
+  await hex('11 43 00 00 00 00');
+  assert.deepEqual(await live(), (({ section4, ...rest }) => rest)(pedal.presets[58].preset));
+});
+
+test('11 4B: a factory preset as destination is acknowledged and not overwritten; other shapes are rejected', async () => {
+  const { hex, pedal } = bench();
+  const before = JSON.stringify(pedal.presets);
+  assert.deepEqual(await hex('11 4B 32 00 00 00'), [ACK]);
+  assert.equal(pedal.ignored.length, 1);
+  for (const text of ['11 4B 00 00 64 00', '11 4B 64 00 00 00', '11 4B 00 00 01', '11 4B 00 00 00 00 01 00 00 00']) assert.deepEqual(await hex(text), [], text);
+  assert.equal(pedal.rejected.length, 4);
+  assert.equal(JSON.stringify(pedal.presets), before);
+});
+
 test('edits by hand: the report first, then 12 45 01 on the first edit', async () => {
   const { pedal, since, frames } = bench();
   pedal.hand.setParameter(M.NR, 0, 16);
@@ -397,6 +437,57 @@ test('control changes: tuner, looper and drums change state silently', async () 
   assert.equal(pedal.dirty, false);
 });
 
+test('drum rhythm and volume take effect with the drum editor closed and do not start the drums', async () => {
+  const { hex, pedal } = bench();
+  assert.deepEqual([pedal.drums.editorOpen, pedal.drums.playing], [false, false]);
+  assert.deepEqual(await hex('B0 5E 07'), []);
+  assert.deepEqual(await hex('B0 5F 28'), []);
+  assert.deepEqual(pedal.drums, { editorOpen: false, playing: false, rhythm: 7, volume: 40 });
+  assert.deepEqual(pedal.rejected, []);
+});
+
+test('the looper: record on an empty looper, play ends the recording, stop, delete; nothing is reported', async () => {
+  const { hex, pedal, live } = bench();
+  const buffer = await live();
+  assert.deepEqual(pedal.looper, { state: 'empty', recordVolume: 80, playVolume: 80, placement: 'post' });
+  const step = async (message, state) => {
+    assert.deepEqual(await hex(message), [], message);
+    assert.equal(pedal.looper.state, state, message);
+  };
+  await step('B0 3C 7F', 'recording');
+  await step('B0 3E 7F', 'playing');
+  await step('B0 3E 00', 'stopped');
+  await step('B0 3E 7F', 'playing');
+  await step('B0 3E 00', 'stopped');
+  await step('B0 40 7F', 'empty');
+  // nothing to play or stop on an empty looper
+  await step('B0 3E 7F', 'empty');
+  await step('B0 3E 00', 'empty');
+  // record with a loop in it changes nothing here
+  await step('B0 3C 7F', 'recording');
+  await step('B0 3E 00', 'stopped');
+  await step('B0 3C 7F', 'stopped');
+  await step('B0 40 7F', 'empty');
+  assert.deepEqual([await live(), pedal.dirty, pedal.rejected], [buffer, false, []]);
+});
+
+test('the looper: volumes 0 to 100 and the placement, silently; other values are recorded as unknown', async () => {
+  const { hex, pedal } = bench();
+  for (const message of ['B0 41 50', 'B0 42 5A', 'B0 43 7F']) assert.deepEqual(await hex(message), []);
+  assert.deepEqual(pedal.looper, { state: 'empty', recordVolume: 80, playVolume: 90, placement: 'pre' });
+  await hex('B0 41 00');
+  await hex('B0 42 64');
+  await hex('B0 43 00');
+  assert.deepEqual(pedal.looper, { state: 'empty', recordVolume: 0, playVolume: 100, placement: 'post' });
+  assert.deepEqual(pedal.rejected, []);
+  const unknown = ['B0 3C 00', 'B0 3C 40', 'B0 3E 40', 'B0 40 00', 'B0 41 65', 'B0 42 7F', 'B0 43 40', 'B0 3D 7F', 'B0 3F 7F'];
+  for (const message of unknown) await hex(message);
+  assert.deepEqual(pedal.rejected.map((r) => r.reason), unknown.map(() => 'unknown'));
+  assert.deepEqual(pedal.looper, { state: 'empty', recordVolume: 0, playVolume: 100, placement: 'post' });
+  pedal.hand.setLooperState({ state: 'playing' });
+  assert.equal(pedal.looper.state, 'playing');
+});
+
 test('opening the port on a fresh MIDI server brings 14 08 01 after 0.3 s', async () => {
   const { pedal, frames, clock } = bench();
   pedal.open();
@@ -477,7 +568,7 @@ test('the simulated pedal notes breaches of the client rules: a message sent int
 
 test('malformed, multi-part and unknown messages are rejected and recorded, with no answer', async () => {
   const { pedal, hex, clock, frames } = bench();
-  for (const message of ['11 4B 01 00 02 00', '12 3A', '11 43 64 00 00 00', '12 4F 64 00 00 00', '11 49 00 00 00 00 02 00 00 00', '12 43 00', '11 42 09 20 01 00 01', '14 08 00']) {
+  for (const message of ['11 4F 01 00 00 00 00', '12 3A', '11 43 64 00 00 00', '12 4F 64 00 00 00', '11 49 00 00 00 00 02 00 00 00', '12 43 00', '11 42 09 20 01 00 01', '14 08 00']) {
     assert.deepEqual(await hex(message), [], message);
   }
   assert.deepEqual(pedal.rejected.map((r) => r.reason), Array(8).fill('unknown'));
@@ -486,7 +577,7 @@ test('malformed, multi-part and unknown messages are rejected and recorded, with
   broken[1] ^= 1;
   pedal.send(broken);
   pedal.send([0x90, 60, 100]);
-  pedal.send([0xb0, 60, 127]);
+  pedal.send([0xb0, 61, 127]);
   await clock.drain();
   assert.deepEqual(pedal.rejected.slice(8).map((r) => r.reason), ['multi-part', 'malformed', 'unknown', 'unknown']);
   assert.equal(frames.length, 0);

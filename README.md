@@ -21,9 +21,13 @@ effect and parameter names are those of their owners and are used only to descri
 risk, without any warranty: see the [terms of use](TERMS.md).
 
 **Hardware status.** The messages the editor uses were verified on a Smart Box (firmware V1.0.5) by a native
-program. Receiving in Chrome: verified. Sending from Chrome: the four reads verified on the pedal (through the same
-library); **writes from a browser not yet tried**: every change the editor makes is so far tested only against a
-simulated pedal. The About panel shows the current status in detail.
+program. On 11 December 2026 the editor itself (version 2026.12.10.2, in Chrome on a Mac) was run on a pedal:
+connecting, following the pedal, the self-test's reads, selecting presets, preset volume, modules, an effect and a
+parameter with the catalogue, save and rename through the dialogs, and the tuner, looper-screen and drum buttons all
+worked, each write acknowledged and read back. **Tried only against a simulated pedal so far:** copying a preset,
+the looper controls, chain order, footswitch assignment, global settings and backups from the editor, a parameter
+knob turned by hand while connected, and connecting by itself after a replug. The About panel shows the current
+status in detail.
 
 ![The editor: preset list, signal chain, preset volume and tempo, and the DLY module's parameters](docs/screenshots/editor.png)
 
@@ -40,22 +44,25 @@ simulated pedal. The About panel shows the current status in detail.
 
 | Area | |
 |---|---|
-| Presets | The 100 presets (user P01–P50, factory F01–F50): select, step through; save and rename the current user preset; unsaved changes are marked, and switching away from them asks first |
+| Presets | The 100 presets (user P01–P50, factory F01–F50): select, step through; save and rename the current user preset; **Copy to…** copies any stored preset onto a user preset, after a dialog that names both and warns that the destination is overwritten; unsaved changes are marked, and switching away from them asks first |
 | Effects | The nine modules (NR, FX1, DRV, AMP, IR, EQ, FX2, DLY, RVB): on/off, effect and every parameter, in both directions (turn a knob on the pedal and the slider follows). Sync switches turn a time or rate into a note value. The AMP's amp models or Clone |
 | Chain | Move modules along the signal chain; DRV, AMP, IR and EQ move as one block |
 | Preset values | Preset volume, tempo, tap tempo |
 | Pedal settings | Master volume, brightness, input, record and monitor levels, USB record mode, re-amp, energy saving, the EXP/FS jack and its targets, power options. Collected first, then written after one question that lists them |
-| Tuner, looper, drums | Open and close the tuner and the looper screen; drum machine editor, play/stop, rhythm, volume. The pedal does not report their state: the editor shows what it last sent |
+| Tuner, looper, drums | Open and close the tuner and the looper screen; looper record, play, stop, delete (asks first), record and play volume, Pre/Post; drum machine editor, play/stop, rhythm, volume. The pedal does not report their state, and the editor cannot see what the looper is doing: it shows what it last sent |
 | Backups | All 100 presets into one file (read requests only); open a backup and compare it with the pedal, preset by preset |
-| Tools | Review unsaved changes, a self-test (reads, optionally two live writes that are put back), the activity log with every message decoded |
+| Tools | Review unsaved changes (or compare with the stored preset while the pedal has not said whether there are any), a self-test (reads, optionally two live writes that are put back), the activity log with every message decoded |
 
 <img src="docs/screenshots/save.png" alt="Saving: the dialog lists what differs from the stored preset and asks for the name" width="700">
 
+<img src="docs/screenshots/copy.png" alt="Copying a preset: the dialog names the source and the user preset that is overwritten, and offers a backup first" width="700">
+
+<img src="docs/screenshots/looper.png" alt="The looper panel: record, play, stop, delete, volumes and placement, each shown as last sent, with a note that the editor cannot see the looper" width="700">
+
 ### Not yet
 
-Left out on purpose until they are verified on a pedal: copying presets, importing preset files, restoring a backup
-to the pedal, IR and Clone uploads, saving or renaming a preset that is not the current one, looper transport,
-Bluetooth.
+Left out on purpose until they are verified on a pedal: importing preset files, restoring a backup to the pedal,
+IR and Clone uploads, saving or renaming a preset that is not the current one, Bluetooth.
 
 ### Effect names and ranges: the catalogue
 
@@ -68,8 +75,8 @@ app (`src/lib/catalog/public-catalog.json`; the numbers of effects and parameter
   effects, the ranges the pedal accepts, the order of the delay menu and the note values of Sync.
 - The names of 21 parameters that SonicMaster does not list are the pedal's own names for them.
 - The demo uses the same catalogue, with made-up presets.
-- **About → Load a catalogue file…** keeps a catalogue file of your own in your browser; it is then used instead
-  of the shipped one. The format is described at the top of [`src/lib/catalog.ts`](src/lib/catalog.ts).
+- **About → Load a catalogue file…** keeps a catalogue file of your own in your browser; it is used instead of
+  the shipped one at once, also for a pedal that is already connected (nothing is sent for that). The format is described at the top of [`src/lib/catalog.ts`](src/lib/catalog.ts).
 - Should no catalogue load, a pedal is shown with effect numbers and raw values; effects and parameters cannot be
   changed then, while switches, chain, volume, tempo, presets, settings and backups work.
 
@@ -98,7 +105,9 @@ app (`src/lib/catalog/public-catalog.json`; the numbers of effects and parameter
   choose Connect device again.
 - The demo never touches a pedal.
 - The editor never sends a factory reset or a firmware update: the protocol library cannot build those messages.
-  Saving, renaming and settings ask first, every time.
+  Saving, renaming, copying a preset, settings and deleting the looper's loop ask first, every time.
+- A copy changes what is stored, not what the pedal plays: after copying onto the current preset, select it again
+  to hear the copy.
 - If the pedal stops answering, the editor stops sending and says so; **Reconnect** leaves the MIDI port alone for a
   few seconds and connects again. The editor does not do that by itself.
 - The activity log (☰) shows every message in both directions, decoded, and can be saved as a text file: useful

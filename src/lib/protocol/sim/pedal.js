@@ -18,6 +18,11 @@
 // - edits "by hand" (the `hand` API) and control changes send the report first and 12 45 01 after it;
 // - tap tempo (control change 70): nothing on the first tap, the tempo report from the second on, nothing for
 //   taps slower than 40 BPM (section 2);
+// - 11 4B copies a stored preset onto a user preset, name included, and answers with the acknowledgement only:
+//   no 12 1B 02 although the name directory changes, and the live buffer and the current preset stay (section 9);
+// - the looper (control changes 60, 62, 64-67): record on an empty looper, play ends a recording and plays, stop,
+//   delete, the two volumes and the placement (section 2);
+// - drum rhythm and volume take effect with the drum editor open or closed and do not start the drums (section 2);
 // - global settings, drums, tuner and looper are never reported.
 //
 // Assumptions where the hardware's behaviour is not established are marked ASSUMPTION below.
@@ -27,7 +32,7 @@
 // The simulated pedal refuses every never-send message and records it in `rejected`, so a test can assert that
 // nothing dangerous was ever emitted: `assert.deepEqual(pedal.dangerous, [])`.
 
-import { readU32, readI32, readF32, hexBytes, u16 } from '../bytes.js';
+import { readU16, readU32, readI32, readF32, hexBytes, u16 } from '../bytes.js';
 import { encodeMessage, decodeFrame, MidiSplitter } from '../framing.js';
 import { indexCatalog } from '../catalog.js';
 import {
@@ -130,6 +135,8 @@ export class SimulatedPedal {
     this.drums = { editorOpen: false, playing: false, rhythm: 0, volume: 50 };
     this.tunerOpen = false;
     this.looperOpen = false;
+    /** The looper: `state` is 'empty', 'recording', 'playing' or 'stopped'. Invented volumes; the pedal comes up with "Post". */
+    this.looper = { state: 'empty', recordVolume: 80, playVolume: 80, placement: 'post' };
 
     /** Everything the host sent, in order: `{ kind: 'message' | 'control-change' | 'invalid', bytes }`. */
     this.received = [];
@@ -228,6 +235,8 @@ export class SimulatedPedal {
       setDrums: (change) => { Object.assign(this.drums, change); },
       setTuner: (open) => { this.tunerOpen = open; },
       setLooper: (open) => { this.looperOpen = open; },
+      /** The looper's footswitch or menu: state, volumes, placement. Nothing is sent. */
+      setLooperState: (change) => { Object.assign(this.looper, change); },
     };
   }
 
@@ -581,6 +590,22 @@ export class SimulatedPedal {
         }
         return this._acknowledge([...reports, report.changed(2)]);
       }
+      case 0x114b: {
+        // Copy: destination, then source, 16 bits each (section 9).
+        if (d.length !== 6) return reject();
+        const [destination, source] = [readU16(d, 2), readU16(d, 4)];
+        if (destination >= PRESET_COUNT || source >= PRESET_COUNT) return reject();
+        if (destination >= USER_PRESET_COUNT) {
+          // ASSUMPTION: as for save and rename, a factory preset as destination is acknowledged and nothing is stored.
+          ignore('factory presets cannot be overwritten');
+          return this._acknowledge();
+        }
+        // The stored record and the directory entry change; the live buffer, the current preset and the change
+        // mark do not, and the acknowledgement comes alone: no 12 1B 02 (section 9, with a destination that was
+        // not current). ASSUMPTION: the same when the destination is the current preset, which was not tried.
+        this.presets[destination] = clone(this.presets[source]);
+        return this._acknowledge();
+      }
       default:
         return reject();
     }
@@ -615,8 +640,33 @@ export class SimulatedPedal {
     }
     if (number === 58) return void (this.tunerOpen = on);
     if (number === 59) return void (this.looperOpen = on);
+    // The looper (section 2). Only the values that were sent to the hardware are taken; another value is
+    // recorded as unknown. None is reported.
+    if (number === 60 && value === 127) {
+      // Verified on an empty looper. ASSUMPTION: with a loop in it, record changes nothing here (what the
+      // pedal does then, an overdub for instance, was not tried).
+      if (this.looper.state === 'empty') this.looper.state = 'recording';
+      return undefined;
+    }
+    if (number === 62 && value === 127) {
+      // Verified while recording: the recording ends and the loop plays. ASSUMPTION: a stopped loop plays, and
+      // an empty looper stays empty.
+      if (this.looper.state !== 'empty') this.looper.state = 'playing';
+      return undefined;
+    }
+    if (number === 62 && value === 0) {
+      // Verified while playing. ASSUMPTION: a recording is stopped the same way, with its loop kept.
+      if (this.looper.state !== 'empty') this.looper.state = 'stopped';
+      return undefined;
+    }
+    // Verified with the loop stopped. ASSUMPTION: delete empties the looper from every state.
+    if (number === 64 && value === 127) return void (this.looper.state = 'empty');
+    if (number === 65 && value <= 100) return void (this.looper.recordVolume = value);
+    if (number === 66 && value <= 100) return void (this.looper.playVolume = value);
+    if (number === 67 && (value === 0 || value === 127)) return void (this.looper.placement = value === 127 ? 'pre' : 'post');
     if (number === 92) return void (this.drums.editorOpen = on);
     if (number === 93) return void (this.drums.playing = on);
+    // Rhythm and volume take effect with the drum editor open or closed and do not start the drums (section 2).
     if (number === 94 && value <= 9) return void (this.drums.rhythm = value);
     if (number === 95 && value <= 100) return void (this.drums.volume = value);
     this.rejected.push({ reason: 'unknown', bytes: [0xb0, number, value] });

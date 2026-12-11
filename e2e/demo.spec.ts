@@ -12,7 +12,8 @@ test('the first visit explains what this is and asks for the terms', async ({ pa
   const intro = page.getByRole('dialog', { name: 'Smart Box Editor' });
   await expect(intro).toBeVisible();
   await expect(intro).toContainText('not a SONICAKE product');
-  await expect(intro).toContainText('writes from a browser have not been tried yet');
+  await expect(intro).toContainText('Verified on a pedal from Chrome on 11 December 2026');
+  await expect(intro).toContainText('Tried only against a simulated pedal so far: copying a preset, the looper controls');
   await expect(intro.getByRole('link', { name: 'terms of use' })).toHaveAttribute('href', './terms.html');
   // it cannot be closed without an answer
   await expect(intro.getByRole('button', { name: 'Close' })).toHaveCount(0);
@@ -154,8 +155,12 @@ test('about: version, hardware status, catalogue and thanks', async ({ page, isM
   await page.getByRole('button', { name: 'About, hardware status and terms of use' }).click();
   const about = page.getByRole('dialog', { name: 'Smart Box Editor' });
   await expect(about.getByTestId('app-version')).toHaveText('development build');
-  await expect(about.getByTestId('hardware-summary')).toContainText('tested only against a simulated pedal');
-  await expect(about.getByRole('row', { name: /Writing from the browser/ })).toContainText('Simulator only');
+  await expect(about.getByTestId('hardware-summary')).toContainText('firmware V1.0.5, editor version 2026.12.10.2');
+  await expect(about.getByRole('row', { name: /Writing from the browser: live changes/ })).toContainText('Verified on a pedal');
+  await expect(about.getByRole('row', { name: /Writing from the browser: save and rename/ })).toContainText('Verified on a pedal');
+  await expect(about.getByRole('row', { name: /Copying a preset/ })).toContainText('Simulator only');
+  await expect(about.getByRole('row', { name: /Looper: record/ })).toContainText('Simulator only');
+  await expect(about.getByRole('row', { name: /Global settings from the editor/ })).toContainText('Simulator only');
   await expect(about.getByRole('row', { name: /Reading from the browser/ })).toContainText('Verified on a pedal');
   await expect(about.getByRole('row', { name: /Receiving in the browser/ })).toContainText('Verified on a pedal');
   // the shipped catalogue, with where it comes from and the licence its source asks for
