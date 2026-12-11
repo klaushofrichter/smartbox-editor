@@ -202,10 +202,15 @@ describe('small things the pages show', () => {
     expect(settingText(SETTING_CONTROLS[2], -3)).toBe('-3 dB');
     expect(settingText(targetControls(0)[0], 5)).toBe('FX2');
   });
-  test('hardware status says what is simulator only', () => {
-    expect(HARDWARE_SUMMARY).toMatch(/Sending from a browser is not/);
-    expect(HARDWARE_STATUS.find((r) => r.what === 'Sending from the browser')?.status).toBe('simulator');
-    expect(HARDWARE_STATUS.some((r) => r.status === 'pedal')).toBe(true);
+  test('hardware status says what is verified on a pedal and what is simulator only', () => {
+    expect(HARDWARE_SUMMARY).toMatch(/Receiving in Chrome: verified/);
+    expect(HARDWARE_SUMMARY).toMatch(/the four reads .* verified on a pedal/);
+    expect(HARDWARE_SUMMARY).toMatch(/writes from a browser have not been tried yet/);
+    const status = (what: string) => HARDWARE_STATUS.find((r) => r.what === what)?.status;
+    expect(status('Reading from the browser')).toBe('pedal');
+    expect(status('Writing from the browser')).toBe('simulator');
+    expect(status('Global settings over their full range')).toBe('pedal');
+    expect(new Set(HARDWARE_STATUS.map((r) => r.what)).size).toBe(HARDWARE_STATUS.length);
   });
   test('the terms have a version and name who this is not', () => {
     expect(TERMS_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}$/);

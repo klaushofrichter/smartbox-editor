@@ -16,8 +16,11 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
 - Connecting does the four reads and nothing else, and only after a click. Every write is caused by a user action.
 - Not in the app, until a decision says otherwise: copy, import, IR or Clone upload, saving or renaming a preset that
   is not current, restoring a backup.
-- Sending from a browser is untested on the pedal. When that changes, update `src/lib/hardware.ts` (the "Hardware
-  status" in About), the README and a decision.
+- From a browser, receiving and the four reads of a connection are verified on the pedal (SB-014); writes from a
+  browser are not. When that changes, update `src/lib/hardware.ts` (the "Hardware status" in About), the README and
+  a decision.
+- The library refuses a parameter number the current effect does not have and a value outside its range, with no
+  opt-in (SB-014). Offer only what the catalogue lists for the effect the module has now.
 
 ## No vendor data (binding, SB-003)
 

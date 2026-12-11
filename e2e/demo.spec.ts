@@ -12,7 +12,7 @@ test('the first visit explains what this is and asks for the terms', async ({ pa
   const intro = page.getByRole('dialog', { name: 'Smart Box Editor' });
   await expect(intro).toBeVisible();
   await expect(intro).toContainText('not a SONICAKE product');
-  await expect(intro).toContainText('Sending from a browser is not');
+  await expect(intro).toContainText('writes from a browser have not been tried yet');
   await expect(intro.getByRole('link', { name: 'terms of use' })).toHaveAttribute('href', './terms.html');
   // it cannot be closed without an answer
   await expect(intro.getByRole('button', { name: 'Close' })).toHaveCount(0);
@@ -109,7 +109,8 @@ test('about: version, hardware status, catalogue and thanks', async ({ page, isM
   const about = page.getByRole('dialog', { name: 'Smart Box Editor' });
   await expect(about.getByTestId('app-version')).toHaveText('development build');
   await expect(about.getByTestId('hardware-summary')).toContainText('tested only against a simulated pedal');
-  await expect(about.getByRole('row', { name: /Sending from the browser/ })).toContainText('Simulator only');
+  await expect(about.getByRole('row', { name: /Writing from the browser/ })).toContainText('Simulator only');
+  await expect(about.getByRole('row', { name: /Reading from the browser/ })).toContainText('Verified on a pedal');
   await expect(about.getByRole('row', { name: /Receiving in the browser/ })).toContainText('Verified on a pedal');
   await expect(about).toContainText('No catalogue for a real pedal is loaded');
   await expect(about.getByRole('link', { name: 'SonicMaster' })).toHaveAttribute('href', 'https://github.com/Skyggedans/SonicMaster');

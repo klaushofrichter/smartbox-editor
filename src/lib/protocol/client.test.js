@@ -461,35 +461,62 @@ test('setParameter reads the value back and says when the pedal clamped it', asy
   assert.deepEqual(log(sent, from), ['11 48 00 00 00 00 00 00 00 00 00 00 80 42', ...LIVE_READ]);
   const fraction = await run(client.setParameter(M.FX2, 1, 0.9));
   assert.deepEqual([fraction.applied, fraction.clamped], [Math.fround(0.9), false]);
-  const high = await run(client.setParameter(M.NR, 0, 250, { untestedOnHardware: true }));
-  assert.deepEqual([high.requested, high.applied, high.clamped], [250, 100, true]);
-  assert.equal(client.shadow.live.values[M.NR][0], 100);
   clean(rig);
+  // the pedal clamps what is outside its own range: a client whose catalogue is wider than the pedal's sees it
+  const wide = structuredClone(rig.pedal.catalog.catalog);
+  wide.modules[M.NR].effects[0].params[0].max = 300;
+  const other = createRig({ client: { catalog: wide } });
+  const high = await other.run(other.client.setParameter(M.NR, 0, 250));
+  assert.deepEqual([high.requested, high.applied, high.clamped], [250, 100, true]);
+  assert.equal(other.client.shadow.live.values[M.NR][0], 100);
+  clean(other);
 });
 
 test('setParameter checks the catalogue first: the range, and that the current effect has the parameter', async () => {
   const rig = createRig();
   const { client, run, sent } = rig;
-  await assert.rejects(run(client.setParameter(M.NR, 0, 101)), /outside 0 to 100; untested on hardware/);
+  await assert.rejects(run(client.setParameter(M.NR, 0, 101)), /outside 0 to 100; nothing was sent, because the pedal would clamp it/);
   await assert.rejects(run(client.setParameter(M.NR, 0, -1)), RangeError);
-  await assert.rejects(run(client.setParameter(M.NR, 2, 10)), /has no parameter 2 in the catalogue; untested on hardware/);
+  assert.throws(() => client.setParameter(M.NR, 0, NaN), RangeError);
+  await assert.rejects(run(client.setParameter(M.NR, 2, 10)), /has no parameter 2 in the catalogue; nothing was sent, because the pedal would overwrite parameter 0/);
   await assert.rejects(run(client.setParameter(M.IR, 0, -13)), RangeError);
-  assert.deepEqual(opcodes(sent), LIVE_READ, 'only the live buffer was read, to learn the current effects; nothing was written');
   assert.throws(() => client.setParameter(M.NR, 9, 1), RangeError);
-  assert.throws(() => client.setParameter(M.NR, 0, 10001, { untestedOnHardware: true }), RangeError);
-  const stray = await run(client.setParameter(M.NR, 2, 10, { untestedOnHardware: true }));
-  assert.equal(stray.applied, 10);
+  assert.throws(() => client.setParameter(M.NR, 0, 10001), RangeError);
+  assert.deepEqual(opcodes(sent), LIVE_READ, 'only the live buffer was read, to learn the current effects; nothing was written');
   clean(rig);
 });
 
-test('without a catalogue, parameters and effects need the explicit opt-in', async () => {
+test('setParameter has no opt-in: a parameter the effect lacks and a value outside the range are refused whatever is passed', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent } = rig;
+  const before = JSON.stringify(pedal.live);
+  for (const options of [{ untestedOnHardware: true }, { untestedOnHardware: true, readBack: false }, { force: true }]) {
+    await assert.rejects(run(client.setParameter(M.NR, 2, 10, options)), /has no parameter 2/);
+    await assert.rejects(run(client.setParameter(M.DLY, 7, 42, options)), /has no parameter 7/);
+    await assert.rejects(run(client.setParameter(M.NR, 0, 250, options)), /outside 0 to 100/);
+    await assert.rejects(run(client.setParameter(M.NR, 0, -5, options)), /outside 0 to 100/);
+  }
+  assert.ok(opcodes(sent).every((opcode) => opcode.startsWith('12')), 'reads only');
+  assert.equal(JSON.stringify(pedal.live), before);
+  // the check follows the effect the module has now, also after a change made on the pedal
+  pedal.hand.selectEffect(M.NR, 0x102); // "Hush Two" has parameter 2
+  await rig.clock.drain();
+  assert.equal((await run(client.setParameter(M.NR, 2, 10))).applied, 10);
+  pedal.hand.selectEffect(M.NR, 0x101);
+  await rig.clock.drain();
+  await assert.rejects(run(client.setParameter(M.NR, 2, 10)), /has no parameter 2/);
+  assert.equal(pedal.live.values[M.NR][0], 20, 'parameter 0 was not overwritten');
+  clean(rig);
+});
+
+test('without a catalogue, parameters are refused altogether and effects need the explicit opt-in', async () => {
   const rig = createRig({ catalog: false });
   const { client, run, sent } = rig;
-  await assert.rejects(run(client.setParameter(0, 0, 5)), /without a catalogue.*untestedOnHardware/);
+  await assert.rejects(run(client.setParameter(0, 0, 5)), /setParameter needs a catalogue/);
+  await assert.rejects(run(client.setParameter(0, 0, 5, { untestedOnHardware: true })), /setParameter needs a catalogue/);
   await assert.rejects(run(client.setEffect(1, 0x202)), /without a catalogue.*untestedOnHardware/);
   await assert.rejects(run(client.setSynced(7, 1, { sync: true })), /needs a catalogue/);
   assert.equal(sent.length, 0);
-  assert.equal((await run(client.setParameter(0, 0, 5, { untestedOnHardware: true }))).applied, 5);
   assert.equal((await run(client.setEffect(1, 0x202, { untestedOnHardware: true }))).effects[1], 0x202);
   clean(rig);
 });
@@ -497,7 +524,7 @@ test('without a catalogue, parameters and effects need the explicit opt-in', asy
 test('setEffect refuses an effect number the catalogue does not list for that module, and notices one the pedal did not take', async () => {
   const rig = createRig();
   const { client, pedal, run, sent } = rig;
-  await assert.rejects(run(client.setEffect(M.FX1, 0x701)), /not in the catalogue for module 1; untested on hardware/);
+  await assert.rejects(run(client.setEffect(M.FX1, 0x701)), /not in the catalogue for module 1; what the pedal does with a number it does not know is not established, pass \{ untestedOnHardware: true \}/);
   assert.equal(sent.length, 0);
   await assert.rejects(run(client.setEffect(M.FX1, 0x999, { untestedOnHardware: true })), VerifyError);
   assert.equal(pedal.live.effects[M.FX1], 0x201);
@@ -549,6 +576,26 @@ test('Sync: without a value the slot comes up as division 4 when switched on and
   clean(rig);
 });
 
+test('Sync: a switch that already has the state is not written, and the value stays', async () => {
+  const rig = createRig();
+  const { client, run, sent } = rig;
+  await run(client.setSynced(M.DLY, 1, { sync: true, value: 7 }));
+  let from = sent.length;
+  const again = await run(client.setSynced(M.DLY, 1, { sync: true }));
+  assert.deepEqual([again.sync, again.applied], [true, 7]);
+  assert.deepEqual(opcodes(sent, from), LIVE_READ, 'nothing to write');
+  from = sent.length;
+  const value = await run(client.setSynced(M.DLY, 1, { sync: true, value: 9 }));
+  assert.equal(value.applied, 9);
+  assert.deepEqual(log(sent, from), [...LIVE_READ, '11 48 07 00 00 00 01 00 00 00 00 00 10 41', ...LIVE_READ], 'the value only, not the switch');
+  await run(client.setSynced(M.DLY, 1, { sync: false, value: 300 }));
+  assert.equal((await run(client.setSynced(M.DLY, 1, { sync: false }))).applied, 300);
+  // written with setParameter, the switch is only acknowledged by the pedal: the read-back shows the kept value
+  const same = await run(client.setParameter(M.DLY, 3, 0));
+  assert.deepEqual([same.applied, same.live.values[M.DLY][1]], [0, 300]);
+  clean(rig);
+});
+
 test('Sync: the range of the value depends on the switch, in setSynced and in setParameter', async () => {
   const rig = createRig();
   const { client, run } = rig;
@@ -559,8 +606,8 @@ test('Sync: the range of the value depends on the switch, in setSynced and in se
   await run(client.setSynced(M.DLY, 1, { sync: true }));
   await assert.rejects(run(client.setParameter(M.DLY, 1, 300)), /outside 0 to 10 \(note divisions, Sync is on\)/);
   assert.equal((await run(client.setParameter(M.DLY, 1, 10))).applied, 10);
-  const over = await run(client.setParameter(M.DLY, 1, 382, { untestedOnHardware: true }));
-  assert.deepEqual([over.applied, over.clamped], [10, true]);
+  await assert.rejects(run(client.setParameter(M.DLY, 1, 382, { untestedOnHardware: true })), /outside 0 to 10/);
+  await assert.rejects(run(client.setParameter(M.DLY, 1, -1)), /outside 0 to 10/);
   await run(client.setSynced(M.DLY, 1, { sync: false }));
   await assert.rejects(run(client.setParameter(M.DLY, 1, 10)), /outside 20 to 1000/);
   clean(rig);
@@ -575,13 +622,22 @@ test('Sync: writing a switch with setParameter always reads the live buffer, eve
   assert.deepEqual(opcodes(sent, from), ['11 48', ...LIVE_READ]);
   assert.equal(result.live.values[M.DLY][1], 4);
   assert.equal(client.shadow.live.values[M.DLY][1], 4);
-  // and without a catalogue the pedal's own 12 42 05 30 report has the same effect
-  const bare = createRig({ catalog: false, pedal: { catalog: rig.pedal.catalog.catalog } });
-  await bare.run(bare.client.readLive());
-  const bareFrom = bare.sent.length;
-  const second = await bare.run(bare.client.setParameter(M.DLY, 3, 1, { readBack: false, untestedOnHardware: true }));
-  assert.deepEqual(opcodes(bare.sent, bareFrom), ['11 48', ...LIVE_READ]);
-  assert.equal(second.live.values[M.DLY][1], 4);
+  clean(rig);
+});
+
+test('the shadow takes a parameter only into a slot that exists: no other key is ever written', async () => {
+  const rig = createRig();
+  const { client, run } = rig;
+  await run(client.readLive());
+  const before = JSON.stringify(client.shadow.live);
+  for (const [module, parameter] of [['__proto__', 0], [0, '__proto__'], ['constructor', 'prototype'], [10, 0], [0, 8], [-1, 0], [0.5, 0], ['0', 0]]) {
+    client._onReport({ type: 'parameter', module, parameter, value: 1 }, { duringWrite: false });
+  }
+  assert.equal(JSON.stringify(client.shadow.live), before);
+  assert.equal(Object.prototype[0], undefined);
+  assert.equal(Array.prototype[0], undefined);
+  client._onReport({ type: 'parameter', module: 9, parameter: 7, value: 3 }, { duringWrite: false });
+  assert.equal(client.shadow.live.values[9][7], 3);
 });
 
 // --- reports from the pedal ---------------------------------------------------------------------------------------
@@ -810,7 +866,10 @@ test('savePreset stores the live buffer in the current preset, waits, and checks
   const started = clock.time;
   const result = await run(client.savePreset(49, 'Mine', OK));
   assert.deepEqual(log(sent, from), ['12 43', ...LIVE_READ, '11 4A 31 00 00 00 4D 69 6E 65 00 00 00 00 00 00 00 00 00', '12 4F 31 00 00 00', '12 40']);
-  assert.ok(clock.time - started >= 1000, 'the read-back comes a second after the save');
+  const acknowledged = pedal._answerUntil;
+  const elapsed = clock.time - started;
+  assert.ok(elapsed >= 50 && elapsed < 500, `the read-back follows 50 ms after the acknowledgement, not a second later (${elapsed} ms)`);
+  assert.ok(acknowledged > started);
   assert.deepEqual([result.index, result.name, result.preset.volume], [49, 'Mine', 61]);
   assert.equal(pedal.presets[49].name, 'Mine');
   assert.equal(pedal.presets[49].preset.volume, 61);
@@ -863,7 +922,7 @@ test('renamePreset renames the current preset and checks the name directory', as
   const started = clock.time;
   const result = await run(client.renamePreset(0, 'New Name', OK));
   assert.deepEqual(log(sent), ['12 43', '11 4C 00 00 00 00 4E 65 77 20 4E 61 6D 65 00 00', '12 40']);
-  assert.ok(clock.time - started >= 1000);
+  assert.ok(clock.time - started >= 50 && clock.time - started < 500, 'no settle second before the read-back');
   assert.equal(result.names[0], 'New Name');
   assert.equal(pedal.presets[0].name, 'New Name');
   assert.equal(JSON.stringify(pedal.presets[0].preset), sound);
@@ -935,19 +994,25 @@ test('a long mixed session with faults: nothing dangerous is ever emitted and no
   const rig = createRig();
   const { client, pedal, run, clock, sent } = rig;
   let seed = 12345;
+  let refused = 0;
   const random = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
   const actions = [
     () => client.readLive(), () => client.readSettings(), () => client.readNames(), () => client.readStored(random(100)), () => client.readIrNames(),
     () => client.selectPreset(random(100)), () => client.setModule(random(9), random(2) === 1), () => client.setAmpMode(random(2) === 1),
     () => client.setPresetVolume(random(101)), () => client.setTempo(40 + random(221)), () => client.assignFootswitch(random(2), random(9), random(2) === 1),
-    () => client.setParameter(random(10), random(8), random(200) - 50, { untestedOnHardware: true }),
+    // refused by the client when the effect lacks the parameter or the value is outside its range
+    () => client.setParameter(random(10), random(8), random(200) - 50).catch((error) => { assert.ok(error instanceof RangeError, String(error)); refused++; }),
     () => client.setEffect(M.FX1, [0x201, 0x202, 0x203][random(3)]), () => client.setSynced(M.DLY, 1, { sync: random(2) === 1 }),
     () => client.writeSetting('brightness', random(11), OK), () => client.savePreset(random(50), `S${random(1000)}`, { confirm: true, untestedOnHardware: true }),
     () => client.renamePreset(random(50), `R${random(1000)}`, { confirm: true, untestedOnHardware: true }),
     () => client.controlSelectPreset(random(100)), () => client.controlModule(random(9), random(2) === 1), () => client.controlTempo(40 + random(221)),
     () => client.setDrumPlaying(random(2) === 1), () => client.controlMasterVolume(random(101)), () => client.tapTempo(),
     async () => { pedal.hand.selectPreset(random(100)); }, async () => { pedal.hand.selectEffect(M.RVB, [0x901, 0x902][random(2)]); },
-    async () => { pedal.hand.setParameter(random(10), random(8), random(100)); }, async () => { pedal.hand.pressFootswitch(random(2)); },
+    async () => {
+      const module = random(10);
+      const params = pedal.catalog.effect(module, pedal.live.effects[module]).params;
+      pedal.hand.setParameter(module, params[random(params.length)].id, random(100));
+    }, async () => { pedal.hand.pressFootswitch(random(2)); },
   ];
   for (let i = 0; i < 400; i++) {
     // one fault of a kind at a time: two lost starts in a row would rightly stop the client (rule 4)
@@ -962,6 +1027,7 @@ test('a long mixed session with faults: nothing dangerous is ever emitted and no
   assert.equal(final.index, pedal.current);
   assert.ok(client.stats.lateAcks > 5 && client.stats.retriedReads > 5, JSON.stringify(client.stats));
   assert.ok(sent.length > 1000, String(sent.length));
+  assert.ok(refused > 3, `refusals: ${refused}`);
   assert.equal(client.state, 'ready');
   assert.equal(pedal.received.length, sent.length);
   clean(rig);

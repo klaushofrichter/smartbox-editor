@@ -61,14 +61,18 @@ export class VerifyError extends Error {
 export const DEFAULT_TIMEOUTS = Object.freeze({
   /** complete answer to a read (rule 2) */
   read: 1000,
-  /** acknowledgement of a write (rule 3) */
+  /** acknowledgement of a write (rule 3); normally there within 1 ms, about 110 ms for a save (section 9) */
   ack: 1000,
   /** pause before a read is asked again */
   retryDelay: 500,
   /** how long after the answer to the rule-3 check a late acknowledgement still counts as "arrived with it" */
   lateAck: 50,
-  /** pause between a save or rename and its read-back; the verified exchanges read 1 s later */
-  storeSettle: 1000,
+  /**
+   * pause between the acknowledgement of a save or rename and its read-back. No settle time is needed: a read
+   * 50 ms after the acknowledgement held the new record, three times out of three (section 9). 50 ms is that
+   * verified gap, not a guess at something shorter
+   */
+  storeSettle: 50,
   /** pause after a control change, which the pedal does not acknowledge */
   controlChange: 50,
   /** quiet time after a report before the client reads again on its own, so that it does not send into a run of reports */
@@ -78,6 +82,22 @@ export const DEFAULT_TIMEOUTS = Object.freeze({
 const OP_READ_CURRENT = 0x1243;
 const clone = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
 const sameFloat = (a, b) => Math.fround(a) === Math.fround(b);
+/**
+ * Puts a value into one parameter slot of a live buffer, and only there: module and parameter must be whole
+ * numbers that name an existing slot of the lists the buffer was decoded into. Anything else (a number outside
+ * the lists, or a key such as "__proto__") changes nothing.
+ * @param {import('./messages.js').Preset} live @param {unknown} module @param {unknown} parameter @param {number} value
+ * @returns {boolean} whether the slot was written
+ */
+function storeSlot(live, module, parameter, value) {
+  if (typeof module !== 'number' || typeof parameter !== 'number' || typeof value !== 'number') return false;
+  if (!Number.isInteger(module) || !Number.isInteger(parameter) || !Array.isArray(live.values)) return false;
+  if (module < 0 || module >= live.values.length) return false;
+  const slots = live.values[module];
+  if (!Array.isArray(slots) || parameter < 0 || parameter >= slots.length) return false;
+  slots[parameter] = value;
+  return true;
+}
 /** Two presets hold the same sound; section 0004, which only a stored preset has, is left out. */
 const samePreset = (a, b) => {
   const keys = (p) => Object.keys(p).filter((k) => k !== 'section4').sort();
@@ -293,7 +313,7 @@ export class SmartBoxClient {
         shadow.dirty = report.dirty;
         break;
       case 'parameter':
-        if (live && live.values[report.module] && report.parameter < live.values[report.module].length) live.values[report.module][report.parameter] = report.value;
+        if (live) storeSlot(live, report.module, report.parameter, report.value);
         break;
       case 'module':
         if (live) live.enabledMask = report.on ? (live.enabledMask | (1 << report.module)) >>> 0 : (live.enabledMask & ~(1 << report.module)) >>> 0;
@@ -699,14 +719,15 @@ export class SmartBoxClient {
    * parameters come up with their defaults, and slots it does not use keep what they held.
    *
    * With a catalogue, the effect must be one of the module's. Without a catalogue, or for an effect number that
-   * is not in it, pass `{ untestedOnHardware: true }`: only the catalogue's numbers were verified.
+   * is not in it, pass `{ untestedOnHardware: true }`: only the catalogue's numbers were verified, and nothing
+   * is known about what the pedal answers to, or does with, a number it does not know (specification section 4).
    * @param {number} module 0-9 @param {number} effect @param {{ untestedOnHardware?: boolean }} [options]
    */
   setEffect(module, effect, options = {}) {
     const message = build.setEffect(module, effect);
     if (options.untestedOnHardware !== true && !this.catalog?.effect(module, effect)) {
       return Promise.reject(new RangeError(this.catalog
-        ? `effect number ${effect} is not in the catalogue for module ${module}; untested on hardware, pass { untestedOnHardware: true } to send it anyway`
+        ? `effect number ${effect} is not in the catalogue for module ${module}; what the pedal does with a number it does not know is not established, pass { untestedOnHardware: true } to send it anyway`
         : 'without a catalogue the effect number cannot be checked; pass { untestedOnHardware: true } to send it anyway'));
     }
     return this._run(() => this._liveWrite(message, {},
@@ -727,37 +748,42 @@ export class SmartBoxClient {
 
   /**
    * Set one parameter of a module's current effect (`11 48`) and read it back. Resolves with
-   * `{ requested, applied, live }`; `applied` differs from `requested` when the pedal clamped the value.
+   * `{ requested, applied, clamped, live }`.
    *
-   * With a catalogue the value is checked against the parameter's range first (0-10 while its Sync switch is
-   * on). A value outside the range, a parameter the current effect does not have, or any value without a
-   * catalogue is refused unless `{ untestedOnHardware: true }` is passed: only the catalogue's ranges were
-   * verified, and clamping was verified for one case only (specification 8.3).
+   * The catalogue is checked first, and nothing is sent unless it passes. There is no opt-in past either check:
+   * - the current effect must have the parameter. The pedal does not store a parameter number the effect lacks
+   *   where it was written: it overwrites parameter 0 (specification 8.3). Without a catalogue the client cannot
+   *   tell, so `setParameter` needs one;
+   * - the value must be inside the parameter's range (0-10 while its Sync switch is on). The pedal clamps a
+   *   value outside it at both ends and acknowledges it (8.3); the client refuses instead of sending a value
+   *   that will not be the one applied. Clamp in the application if that is what you want.
    *
    * Writing a Sync switch changes the Time or Rate value it governs, so the live buffer is then always read.
    * `readBack: false` skips the read otherwise (for a slider that is being dragged): `applied` is then null.
    * @param {number} module 0-9 @param {number} parameter 0-7 @param {number} value
-   * @param {{ readBack?: boolean, untestedOnHardware?: boolean }} [options]
+   * @param {{ readBack?: boolean }} [options]
    */
   setParameter(module, parameter, value, options = {}) {
     const message = build.setParameter(module, parameter, value);
+    if (!this.catalog) {
+      return Promise.reject(new RangeError('setParameter needs a catalogue: without one the client cannot tell whether the current effect has the parameter, and the pedal writes a parameter number the effect lacks into parameter 0'));
+    }
     return this._run(() => this._setParameter(message, module, parameter, value, options));
   }
 
   async _setParameter(message, module, parameter, value, options) {
-    let governs = false;
-    if (options.untestedOnHardware !== true) {
-      if (!this.catalog) throw new RangeError('without a catalogue the value cannot be checked; pass { untestedOnHardware: true } to send it anyway');
-      const live = this.shadow.live && !this.shadow.liveStale ? this.shadow.live : (await this._readLiveChecked()).live;
-      const range = this._range(live, module, parameter);
-      if (!range) throw new RangeError(`the effect in module ${module} has no parameter ${parameter} in the catalogue; untested on hardware, pass { untestedOnHardware: true } to send it anyway`);
-      if (value < range.min || value > range.max) {
-        throw new RangeError(`value ${value} is outside ${range.min} to ${range.max}${range.synced ? ' (note divisions, Sync is on)' : ''}; untested on hardware, pass { untestedOnHardware: true } to send it anyway`);
-      }
+    const catalog = /** @type {NonNullable<typeof this.catalog>} */ (this.catalog);
+    const known = this.shadow.live && !this.shadow.liveStale ? this.shadow.live : (await this._readLiveChecked()).live;
+    const range = this._range(known, module, parameter);
+    if (!range) {
+      throw new RangeError(`the effect in module ${module} has no parameter ${parameter} in the catalogue; nothing was sent, because the pedal would overwrite parameter 0 with the value`);
     }
-    if (this.catalog && this.shadow.live) governs = this.catalog.governedBy(module, this.shadow.live.effects[module], parameter).length > 0;
+    if (!(value >= range.min && value <= range.max)) {
+      throw new RangeError(`value ${value} is outside ${range.min} to ${range.max}${range.synced ? ' (note divisions, Sync is on)' : ''}; nothing was sent, because the pedal would clamp it`);
+    }
+    const governs = catalog.governedBy(module, known.effects[module], parameter).length > 0;
     const live = await this._liveWrite(message, { readBack: governs ? true : options.readBack }, () => null, (shadowLive) => {
-      shadowLive.values[module][parameter] = Math.fround(value);
+      storeSlot(shadowLive, module, parameter, Math.fround(value));
     });
     const applied = live ? live.values[module][parameter] : null;
     return { requested: value, applied, clamped: applied !== null && !sameFloat(applied, value), live };
@@ -768,7 +794,9 @@ export class SmartBoxClient {
    * (specification 8.3): the switch first, then the value, then a read of the live buffer.
    *
    * Turning Sync on makes the value a note division 0-10 (it comes up as 4); turning it off puts the catalogue's
-   * default into the slot, not the value it held before. Needs a catalogue, which names the switch.
+   * default into the slot, not the value it held before. A switch that already has the state asked for is not
+   * written: the pedal would only acknowledge it, and the value stays as it is (8.3). Needs a catalogue, which
+   * names the switch.
    * @param {number} module @param {number} parameter the Time or Rate parameter, not the switch
    * @param {{ sync: boolean, value?: number }} change `value`: a note division 0-10 with sync on, a time or rate with sync off
    * @returns {Promise<{ sync: boolean, applied: number, live: import('./messages.js').Preset }>}
@@ -782,12 +810,14 @@ export class SmartBoxClient {
       if (!definition || definition.sync == null) throw new RangeError(`parameter ${parameter} of the effect in module ${module} has no Sync switch`);
       const range = sync ? { min: 0, max: NOTE_DIVISIONS.length - 1 } : { min: definition.min, max: definition.max };
       if (value !== undefined && !(value >= range.min && value <= range.max)) throw new RangeError(`value ${value} is outside ${range.min} to ${range.max}`);
-      await this._write(build.setParameter(module, definition.sync, sync ? 1 : 0));
+      const switched = (live.values[module][definition.sync] === 1) !== sync;
+      const held = live.values[module][parameter];
+      if (switched) await this._write(build.setParameter(module, definition.sync, sync ? 1 : 0));
       if (value !== undefined) await this._write(build.setParameter(module, parameter, value));
-      ({ live } = await this._readLiveChecked());
+      if (switched || value !== undefined) ({ live } = await this._readLiveChecked());
       if ((live.values[module][definition.sync] === 1) !== sync) throw new VerifyError(`Sync was written as ${sync ? 'on' : 'off'}, but the live buffer shows the opposite`);
       const applied = live.values[module][parameter];
-      const expected = value ?? (sync ? SYNC_ON_DIVISION : definition.default);
+      const expected = value ?? (switched ? (sync ? SYNC_ON_DIVISION : definition.default) : held);
       if (!sameFloat(applied, expected)) throw new VerifyError(`after the Sync change the value reads ${applied}, expected ${expected}`);
       return { sync, applied, live };
     });
@@ -920,7 +950,8 @@ export class SmartBoxClient {
 
   /**
    * Store the live buffer in a user preset under a name (`11 4A`), then read the stored preset and the name
-   * directory and check both. PERSISTENT: overwrites the preset.
+   * directory and check both. PERSISTENT: overwrites the preset. The pedal's acknowledgement of a save takes about
+   * 110 ms; the read-back follows `timeouts.storeSettle` after it (specification section 9).
    *
    * Verified for the preset that is current. Saving to another slot is untested on hardware and needs
    * `{ untestedOnHardware: true }`.
