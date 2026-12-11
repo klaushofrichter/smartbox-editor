@@ -7,7 +7,7 @@ import { makeBackup, type BackupFile, type StoredPreset } from './backups';
 import { identical } from './restore';
 import { Editor, type Question, type RestoreRequest } from './store.svelte';
 
-const FAST = { read: 80, ack: 80, retryDelay: 10, lateAck: 10, storeSettle: 1, controlChange: 1, follow: 5 };
+const FAST = { read: 80, ack: 80, retryDelay: 10, lateAck: 10, controlChange: 1, follow: 5 };
 const PERSISTENT = new Set(['11 4A', '11 4B', '11 4C', '11 11', '11 16', '11 17']);
 const LIVE_WRITES = new Set(['11 42', '11 43', '11 44', '11 47', '11 48', '11 49', '11 4D']);
 
@@ -365,6 +365,29 @@ describe('restore from a backup', () => {
     expect(editor.names).toEqual(pedal.presets.map((p) => p.name));
   });
 
+  // Seen on a pedal (restore run 2, 11 December 2026, SB-043): the acknowledgement of a save comes before the store,
+  // and a stored read 53 ms after it held the old preset. The simulated pedal stores 80 ms after it; the library
+  // waits 150 ms and reads once more if needed. The report shows the library's complaint only when it is real.
+  test('a save that is stored after its acknowledgement gives no complaint from the library, also when it takes a second read', async () => {
+    for (const delay of [80, 200]) {
+      pedal.storeDelay.save = delay;
+      const backup = backupOf((p) => {
+        p[3].preset.volume = delay === 80 ? 60 : 61;
+        p[3].name = `LATE ${delay}`;
+      });
+      const before = pedal.received.length;
+      expect(await restore({ mode: 'backup', backup, filename: 'b.json', indexes: [3] })).toBe(true);
+      expect(outcomes()).toEqual(['P04 identical']);
+      const afterSave = ops(before).slice(ops(before).indexOf('11 4A') + 1);
+      // the library's read-back: once when the store has landed after 150 ms, twice when it takes longer
+      expect(afterSave.slice(0, delay === 80 ? 2 : 3)).toEqual(delay === 80 ? ['12 4F', '12 40'] : ['12 4F', '12 4F', '12 40']);
+      expect(editor.restoreJob!.report!.text).not.toContain('library’s own check');
+      expect(editor.restoreJob!.ending.join(' ')).not.toContain('library’s own check');
+      expect(pedal.presets[3].name).toBe(`LATE ${delay}`);
+      editor.closeRestore();
+    }
+  });
+
   test('the names are read from the pedal after the run, also when the library’s own check after a save ends early', async () => {
     // a pedal whose save does not keep what the live sound holds in unused slots: the library's check after the
     // save says so and ends before its read of the names; the run judges the stored preset itself and goes on
@@ -384,7 +407,7 @@ describe('restore from a backup', () => {
     expect(ops(before).slice(-4)).toEqual(['12 43', '12 41', '12 43', '12 40']);
     expect(writesSent(before)).toEqual(['11 43', '11 42', '11 4A', '11 43']);
     // what the library said is in the report and the log, not lost
-    expect(editor.restoreJob!.report!.text).toContain('Saving P04: the library’s own check afterwards said “the stored preset read after the save differs from the live buffer”');
+    expect(editor.restoreJob!.report!.text).toContain('Saving P04: the library’s own check afterwards said “the stored preset read after the save differs from the live buffer (2 reads)”');
     expect(editor.restoreJob!.ending.join(' ')).toContain('The run read the stored preset itself and judged it.');
   });
 

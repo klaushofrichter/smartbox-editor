@@ -9,7 +9,7 @@ import { DEMO_CATALOG, loadShipped } from './catalog';
 import { connectSimulated, type ConnectOptions, type Connection } from './device';
 import { Editor } from './store.svelte';
 
-const FAST = { read: 80, ack: 80, retryDelay: 10, lateAck: 10, storeSettle: 5, controlChange: 1, follow: 5 };
+const FAST = { read: 80, ack: 80, retryDelay: 10, lateAck: 10, controlChange: 1, follow: 5 };
 const READS = ['12 43', '12 41', '12 43', '12 10', '12 40'];
 const REST = 60;
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));

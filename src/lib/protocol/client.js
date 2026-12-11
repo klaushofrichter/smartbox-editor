@@ -69,11 +69,21 @@ export const DEFAULT_TIMEOUTS = Object.freeze({
   /** how long after the answer to the rule-3 check a late acknowledgement still counts as "arrived with it" */
   lateAck: 50,
   /**
-   * pause between the acknowledgement of a save or rename and its read-back. No settle time is needed: a read
-   * 50 ms after the acknowledgement held the new record, three times out of three (section 9). 50 ms is that
-   * verified gap, not a guess at something shorter
+   * pause between the acknowledgement of a save or rename and the first read-back. The pedal acknowledges a save
+   * before it stores it: a stored read 53 ms after the acknowledgement still held the old preset, one at 81 ms the
+   * new one (docs/editor-hardware-test.md, restore run 2; specification section 9). 150 ms is about twice that
    */
-  storeSettle: 50,
+  storeSettle: 150,
+  /**
+   * pause before the one further read when the first read after a save or rename does not show it yet; only a
+   * second read that still differs is a failure
+   */
+  storeRetry: 150,
+  /**
+   * pause between the acknowledgement of a copy and its read-back. A copy is stored when it is acknowledged: a
+   * read 53 ms after the acknowledgement held the copy, three runs out of three (docs/editor-hardware-test.md)
+   */
+  copySettle: 50,
   /** pause after a control change, which the pedal does not acknowledge */
   controlChange: 50,
   /** quiet time after a report before the client reads again on its own, so that it does not send into a run of reports */
@@ -1019,9 +1029,27 @@ export class SmartBoxClient {
   }
 
   /**
+   * The read-back after a save or rename: waits `timeouts.storeSettle`, reads, and when `landed` says the write
+   * is not there yet, waits `timeouts.storeRetry` and reads once more. The caller judges the last read.
+   * @template T
+   * @param {() => Promise<T>} read @param {(value: T) => boolean} landed
+   * @returns {Promise<{ value: T, reads: 1 | 2 }>}
+   */
+  async _readStoredBack(read, landed) {
+    await this._delay(this.timeouts.storeSettle);
+    const first = await read();
+    if (landed(first)) return { value: first, reads: 1 };
+    await this._delay(this.timeouts.storeRetry);
+    return { value: await read(), reads: 2 };
+  }
+
+  /**
    * Store the live buffer in a user preset under a name (`11 4A`), then read the stored preset and the name
    * directory and check both. PERSISTENT: overwrites the preset. The pedal's acknowledgement of a save takes about
-   * 110 ms; the read-back follows `timeouts.storeSettle` after it (specification section 9).
+   * 110 ms, and it comes before the preset is stored (between 53 and 81 ms later, docs/editor-hardware-test.md,
+   * restore run 2). So the read-back follows `timeouts.storeSettle` after it, and a stored preset that does not
+   * show the save yet is read once more `timeouts.storeRetry` later; only then is a difference a `VerifyError`.
+   * `reads` in the result says how many stored reads it took (1 or 2).
    *
    * Verified for the preset that is current. Saving to another slot is untested on hardware and needs
    * `{ untestedOnHardware: true }`.
@@ -1040,20 +1068,23 @@ export class SmartBoxClient {
       const current = await this._needCurrent(index, 'Saving', options);
       const { live } = await this._readLiveChecked();
       await this._write(message, { confirm: true });
-      await this._delay(this.timeouts.storeSettle);
-      const stored = await this._readStored(index);
-      if (stored.name !== name) throw new VerifyError(`the preset was saved as ${JSON.stringify(name)}, but its stored name reads ${JSON.stringify(stored.name)}`);
-      if (!samePreset(stored.preset, live)) throw new VerifyError('the stored preset read after the save differs from the live buffer');
+      // The acknowledgement comes before the store: wait, read, and read once more if it has not landed yet.
+      const landed = (record) => record.name === name && samePreset(record.preset, live);
+      const { value: stored, reads } = await this._readStoredBack(() => this._readStored(index), landed);
+      if (stored.name !== name) throw new VerifyError(`the preset was saved as ${JSON.stringify(name)}, but its stored name reads ${JSON.stringify(stored.name)} (${reads} reads)`);
+      if (!samePreset(stored.preset, live)) throw new VerifyError(`the stored preset read after the save differs from the live buffer (${reads} reads)`);
       const names = await this._readNames();
       if (names[index] !== name) throw new VerifyError(`the name directory reads ${JSON.stringify(names[index])} after the save`);
       if (current === index) this.shadow.dirty = false;
       this._emit('shadow', this.shadow);
-      return { index, name, preset: stored.preset };
+      return { index, name, preset: stored.preset, reads };
     });
   }
 
   /**
-   * Rename a user preset (`11 4C`), then read the name directory and check. PERSISTENT.
+   * Rename a user preset (`11 4C`), then read the name directory and check, with the same timing as a save:
+   * `timeouts.storeSettle`, and one more read `timeouts.storeRetry` later if the name is not there yet (`reads`
+   * in the result). PERSISTENT.
    *
    * Verified for the preset that is current. Renaming another one is untested on hardware and needs
    * `{ untestedOnHardware: true }`.
@@ -1071,10 +1102,11 @@ export class SmartBoxClient {
     return this._run(async () => {
       await this._needCurrent(index, 'Renaming', options);
       await this._write(message, { confirm: true });
-      await this._delay(this.timeouts.storeSettle);
-      const names = await this._readNames();
-      if (names[index] !== name) throw new VerifyError(`the preset was renamed to ${JSON.stringify(name)}, but the name directory reads ${JSON.stringify(names[index])}`);
-      return { index, name, names: names.slice() };
+      // Treated like a save: one read 61 ms after the acknowledgement held the new name (section 9), too few to
+      // count on after what a save showed.
+      const { value: names, reads } = await this._readStoredBack(() => this._readNames(), (list) => list[index] === name);
+      if (names[index] !== name) throw new VerifyError(`the preset was renamed to ${JSON.stringify(name)}, but the name directory reads ${JSON.stringify(names[index])} (${reads} reads)`);
+      return { index, name, names: names.slice(), reads };
     });
   }
 
@@ -1105,7 +1137,7 @@ export class SmartBoxClient {
     }
     return this._run(async () => {
       await this._write(message, { confirm: true });
-      await this._delay(this.timeouts.storeSettle);
+      await this._delay(this.timeouts.copySettle);
       const from = await this._readStored(source);
       const to = await this._readStored(destination);
       if (to.name !== from.name || !samePreset(to.preset, from.preset)) {
