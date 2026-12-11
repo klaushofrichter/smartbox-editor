@@ -1,0 +1,727 @@
+// The editor's state: one connection to a pedal (real or simulated), what the pedal last said about itself, and
+// the actions of the user interface.
+//
+// Safety model (docs/decisions.md, SB-005):
+// - Connecting does four reads and nothing else: which preset is current, the live buffer, the global settings and
+//   the preset names (`readAll`). The editor never connects on its own; a click on Connect starts it.
+// - After that the editor follows what the pedal reports and sends only what a user action asks for.
+// - What overwrites stored data (save, rename, global settings) goes through `ask` first: a dialog that names
+//   what will be overwritten. Only its yes leads to a call with the confirm flag, and those calls are in this file
+//   only (store.test.ts checks both).
+// - Everything is sent by the protocol library's client, behind its send guard. This file never builds bytes.
+import {
+  ClientStoppedError, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
+  SETTING_BY_KEY, TEMPO_MAX, TEMPO_MIN, USER_PRESET_COUNT, VerifyError, isValidName, presetLabel,
+} from './protocol/index.js';
+import type { SmartBoxClient } from './protocol/index.js';
+import type { Preset, Settings } from './protocol/messages.js';
+import { chooseCatalog, clearUserCatalog, indexOf, saveUserCatalog, snap, type CatalogFile, type CatalogIndex, type CatalogOrigin, type CatalogParam } from './catalog';
+import { backupFilename, compareBackup, makeBackup, type BackupFile, type CompareRow, type StoredPreset } from './backups';
+import { moveModule } from './chain';
+import { connectSimulated, connectUsb, ConnectError, type Connection } from './device';
+import { presetDiff, type DiffRow } from './diff';
+import { errorText } from './files';
+import { TrafficDecoder, type LogEntry } from './log';
+
+export const APP_VERSION: string = import.meta.env?.VITE_APP_VERSION ?? 'development build';
+
+export type Status = 'idle' | 'connecting' | 'ready' | 'stopped';
+
+/** One staged change of the global settings, as the confirmation dialog lists it. */
+export interface SettingChange {
+  /** A key of the settings table, or 'footswitch:0' / 'footswitch:2' / 'footswitch:4' / 'expression'. */
+  key: string;
+  label: string;
+  from: number;
+  to: number;
+  fromText: string;
+  toText: string;
+}
+
+/** A question the user has to answer before the editor goes on. `answer(null)` is "cancel". */
+export type Question =
+  | { kind: 'save'; index: number; label: string; name: string; rows: DiffRow[]; answer: (a: { name: string } | null) => void }
+  | { kind: 'rename'; index: number; label: string; name: string; answer: (a: { name: string } | null) => void }
+  | { kind: 'settings'; changes: SettingChange[]; answer: (a: true | null) => void }
+  | { kind: 'discard'; index: number; label: string; target: string; answer: (a: true | null) => void };
+
+type Answer<K extends Question['kind']> = Parameters<Extract<Question, { kind: K }>['answer']>[0];
+type Ask<K extends Question['kind']> = Omit<Extract<Question, { kind: K }>, 'answer'>;
+
+export interface SelfTestResult {
+  name: string;
+  status: 'pass' | 'fail' | 'skip';
+  detail: string;
+}
+
+/** What the pedal never reports: the last value this editor sent, or null while it sent none. */
+export interface Unreported {
+  tunerOpen: boolean | null;
+  looperOpen: boolean | null;
+  drums: { editorOpen: boolean | null; playing: boolean | null; rhythm: number | null; volume: number | null };
+}
+
+const LOG_LIMIT = 400;
+/** How long the MIDI ports stay closed before a reconnect: the one observed silence ended after some seconds without any program on the port. */
+export const PORT_REST_MS = 6000;
+const plain = <T,>(value: T): T => (value == null ? value : JSON.parse(JSON.stringify(value)));
+const started = Date.now();
+
+export class Editor {
+  status: Status = $state('idle');
+  /** Why the editor is connecting slowly, e.g. while the MIDI port rests before a reconnect. */
+  connectingNote = $state('');
+  kind: 'usb' | 'simulated' | null = $state(null);
+  deviceName = $state('');
+  /** Index of the current preset, 0-99. */
+  current: number | null = $state(null);
+  live: Preset | null = $state(null);
+  /** The current preset has unsaved changes; null until the pedal has said so either way. */
+  dirty: boolean | null = $state(null);
+  names: string[] = $state([]);
+  settings: Settings | null = $state(null);
+  unreported: Unreported = $state({ tunerOpen: null, looperOpen: null, drums: { editorOpen: null, playing: null, rhythm: null, volume: null } });
+  /** The module whose panel is open, 0-8. */
+  selectedModule = $state(3);
+  /** A calm message about the last thing that did not work; '' when there is none. */
+  notice = $state('');
+  /** Why the client stopped sending (the pedal went silent). */
+  stopReason = $state('');
+  /** An answer arrived that this editor did not ask for: another program is probably talking to the pedal. */
+  foreign = $state(false);
+  log: LogEntry[] = $state([]);
+  question = $state.raw<Question | null>(null);
+  /** Values being dragged, by key, shown instead of the pedal's until the write is through. */
+  edits: Record<string, number> = $state({});
+  catalog = $state.raw<CatalogFile | null>(null);
+  catalogOrigin: CatalogOrigin = $state('none');
+  /** Reading all presets: how far it is. */
+  progress: { what: string; done: number; total: number } | null = $state(null);
+  selfTest: SelfTestResult[] | null = $state(null);
+  /** Messages the simulated pedal refused. A correct editor leaves this at 0. */
+  simRefused = $state(0);
+
+  index: CatalogIndex | null = null;
+  private conn: Connection | null = null;
+  private decoder = new TrafficDecoder();
+  private seq = 0;
+  private unsubscribe: (() => void)[] = [];
+  private jobs = new Map<string, { value: number; final: boolean; send: (value: number, final: boolean) => Promise<unknown> }>();
+  private active = new Set<string>();
+  private cancelRead = false;
+  /** Test hook: time limits of the client. */
+  timeouts: Record<string, number> | undefined;
+  /** Test hook: sees a new connection before anything is read from it. */
+  onConnection: ((connection: Connection) => void) | undefined;
+  /** Test hook: how long the ports rest before a reconnect. */
+  portRest = PORT_REST_MS;
+
+  get ready() {
+    return this.status === 'ready';
+  }
+
+  get client(): SmartBoxClient | null {
+    return this.conn?.client ?? null;
+  }
+
+  /** The simulated pedal of a demo connection, for the tests and the demo's own display. */
+  get simulatedPedal() {
+    return this.conn?.pedal ?? null;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The log
+
+  note(text: string, warn = false) {
+    this.addLog({ dir: 'note', hex: '', text, warn });
+  }
+
+  private addLog(line: Omit<LogEntry, 'seq' | 'at'>) {
+    this.log.push({ ...line, seq: ++this.seq, at: Date.now() - started });
+    if (this.log.length > LOG_LIMIT) this.log.splice(0, this.log.length - LOG_LIMIT);
+  }
+
+  clearLog() {
+    this.log = [];
+  }
+
+  private traffic = (direction: 'out' | 'in', bytes: Uint8Array) => {
+    for (const line of direction === 'out' ? this.decoder.sent(bytes) : this.decoder.received(bytes)) this.addLog(line);
+    if (this.conn?.pedal) this.simRefused = this.conn.pedal.rejected.length;
+  };
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Connecting
+
+  /**
+   * Connect to the pedal over USB (WebMIDI) or to the simulated pedal, then read the four things the editor shows:
+   * current preset, live buffer, settings, names. Nothing else is sent.
+   */
+  async connect(kind: 'usb' | 'simulated'): Promise<boolean> {
+    if (this.status === 'connecting') return false;
+    await this.disconnect();
+    this.status = 'connecting';
+    this.notice = '';
+    const { catalog, origin } = chooseCatalog(kind);
+    this.catalog = catalog;
+    this.catalogOrigin = origin;
+    this.index = catalog ? indexOf(catalog) : null;
+    this.decoder = new TrafficDecoder();
+    try {
+      const options = { catalog, tap: this.traffic, onLost: () => this.lost(), timeouts: this.timeouts };
+      const conn = kind === 'usb' ? await connectUsb(options) : connectSimulated(options);
+      this.conn = conn;
+      this.kind = conn.kind;
+      this.deviceName = conn.name;
+      this.attach(conn.client);
+      this.note(`Connected to ${conn.name}. ${origin === 'none' ? 'No effect catalogue: effects and parameters are shown as numbers.' : `Effect catalogue: ${this.catalogTitle()}.`}`);
+      conn.pedal?.open();
+      this.onConnection?.(conn);
+      await conn.client.readAll();
+      this.sync();
+      this.status = 'ready';
+      return true;
+    } catch (e) {
+      if (this.stopReason) return false; // the pedal went silent: the banner says so and offers Reconnect
+      this.notice = e instanceof ConnectError ? e.message : `Connecting did not work: ${errorText(e)}`;
+      this.note(this.notice, true);
+      await this.disconnect();
+      return false;
+    } finally {
+      this.connectingNote = '';
+    }
+  }
+
+  catalogTitle(): string {
+    if (!this.catalog) return 'none';
+    return this.catalog.title ?? this.catalog.model ?? 'unnamed';
+  }
+
+  private attach(client: SmartBoxClient) {
+    this.unsubscribe = [
+      client.on('shadow', () => this.sync()),
+      client.on('stopped', ({ reason }: { reason: string }) => {
+        this.stopReason = reason;
+        this.status = 'stopped';
+        this.note(`The pedal does not answer (${reason}). The editor has stopped sending.`, true);
+      }),
+      client.on('stray', ({ status }: { status: number }) => {
+        if (status === 1) return; // expected after a port is opened; the traffic line says so
+        this.foreign = true;
+        this.note('An acknowledgement arrived that this editor did not wait for. Another program may be talking to the pedal: close it, two editors at once cannot work.', true);
+      }),
+      client.on('report', (report: { type: string }) => {
+        if (!['currentPreset', 'settings', 'names', 'stored', 'irNames', 'cloneNames'].includes(report.type)) return;
+        this.foreign = true;
+        this.note('An answer arrived that this editor did not ask for (or no longer waited for). It is ignored. If another program is talking to the pedal, close it.', true);
+      }),
+      client.on('protocolError', (error: Error) => this.note(`A message from the pedal was not understood and is ignored: ${error.message}`, true)),
+      client.on('followError', (error: Error) => {
+        if (!this.stopReason && !(error instanceof ClientStoppedError)) this.notice = `Reading the pedal's state again after its report did not work: ${error.message}`;
+      }),
+    ];
+  }
+
+  /** Copies what the client knows into the reactive state. */
+  private sync() {
+    const shadow = this.conn?.client.shadow;
+    if (!shadow) return;
+    this.current = shadow.currentPreset;
+    this.live = plain(shadow.live);
+    this.dirty = shadow.dirty;
+    this.names = shadow.names ? shadow.names.slice() : [];
+    this.settings = plain(shadow.settings);
+    this.unreported = { tunerOpen: shadow.tunerOpen, looperOpen: shadow.looperOpen, drums: { ...shadow.drums } };
+  }
+
+  async disconnect() {
+    const conn = this.conn;
+    this.conn = null;
+    for (const off of this.unsubscribe.splice(0)) off();
+    this.jobs.clear();
+    this.cancelRead = true;
+    this.question?.answer(null);
+    this.status = 'idle';
+    this.kind = null;
+    this.deviceName = '';
+    this.current = null;
+    this.live = null;
+    this.dirty = null;
+    this.names = [];
+    this.settings = null;
+    this.unreported = { tunerOpen: null, looperOpen: null, drums: { editorOpen: null, playing: null, rhythm: null, volume: null } };
+    this.edits = {};
+    this.stopReason = '';
+    this.foreign = false;
+    this.progress = null;
+    this.selfTest = null;
+    if (conn) {
+      await conn.close();
+      this.note(`Disconnected from ${conn.name}.`);
+    }
+  }
+
+  private lost() {
+    void this.disconnect().then(() => {
+      this.notice = 'The pedal was unplugged or switched off. Connect it again to go on.';
+    });
+  }
+
+  /**
+   * After the pedal went silent: close the ports, leave them alone for a while, connect again. Never called in a
+   * loop; the user starts it with the Reconnect button.
+   */
+  async reconnect(): Promise<boolean> {
+    const kind = this.kind;
+    if (!kind || this.status === 'connecting') return false;
+    await this.disconnect();
+    if (kind === 'usb' && this.portRest > 0) {
+      this.status = 'connecting';
+      this.connectingNote = `Leaving the MIDI port closed for ${Math.round(this.portRest / 1000)} seconds, then connecting again`;
+      await new Promise((resolve) => setTimeout(resolve, this.portRest));
+      this.status = 'idle';
+    }
+    return this.connect(kind);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Running an action
+
+  /** Runs one action against the pedal; a failure becomes a calm notice, and the state is read again. */
+  private async run<T>(what: string, action: (client: SmartBoxClient) => Promise<T>): Promise<T | undefined> {
+    const client = this.conn?.client;
+    if (!client || this.status !== 'ready') return undefined;
+    const before = { ...client.stats };
+    try {
+      const result = await action(client);
+      this.notice = '';
+      return result;
+    } catch (e) {
+      await this.failed(what, e, client);
+      return undefined;
+    } finally {
+      if (client.stats.lateAcks > before.lateAcks) this.note(`${what}: the acknowledgement was late and arrived with the next answer. The editor waited for it and went on.`, true);
+      if (client.stats.retriedReads > before.retriedReads) this.note(`${what}: an answer was incomplete or missing; the editor asked once more.`, true);
+    }
+  }
+
+  /** For the tests: an action as the buttons run it. */
+  run_for_test<T>(what: string, action: (client: SmartBoxClient) => Promise<T>) {
+    return this.run(what, action);
+  }
+
+  private async failed(what: string, e: unknown, client: SmartBoxClient) {
+    if (e instanceof ClientStoppedError || e instanceof PedalSilentError || this.stopReason) return; // the banner says it
+    if (this.conn?.client !== client) return; // disconnected meanwhile
+    const reread = e instanceof NotAcknowledgedError || e instanceof VerifyError;
+    this.notice = e instanceof NotAcknowledgedError
+      ? `${what}: the pedal did not acknowledge it. Whether it was applied is not known; the editor has read the pedal's state again.`
+      : `${what} did not work: ${errorText(e)}${reread ? ' The editor has read the pedal’s state again.' : ''}`;
+    this.note(this.notice, true);
+    if (reread) {
+      try {
+        await client.readLive();
+      } catch {
+        // the next action will say what is wrong
+      }
+    }
+  }
+
+  /**
+   * For values that change many times a second (a slider being dragged): only the newest value waits while a
+   * write is in flight, the ones in between are skipped. `final` is the write when the slider is released.
+   */
+  private async stream(key: string, value: number, final: boolean, send: (value: number, final: boolean) => Promise<unknown>) {
+    if (this.status !== 'ready') return;
+    this.edits[key] = value;
+    this.jobs.set(key, { value, final, send });
+    if (this.active.has(key)) return;
+    this.active.add(key);
+    try {
+      for (let job = this.jobs.get(key); job; job = this.jobs.get(key)) {
+        this.jobs.delete(key);
+        await job.send(job.value, job.final);
+      }
+    } finally {
+      this.active.delete(key);
+      delete this.edits[key];
+    }
+  }
+
+  /** Puts a question to the user and waits for the answer; null is "cancel". */
+  private ask<K extends Question['kind']>(question: Ask<K>): Promise<Answer<K>> {
+    this.question?.answer(null);
+    return new Promise((resolve) => {
+      const open = {
+        ...question,
+        answer: (a: Answer<K>) => {
+          if (this.question === open) this.question = null;
+          resolve(a);
+        },
+      } as unknown as Question;
+      this.question = open;
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Presets
+
+  presetName(index: number): string {
+    return this.names[index] ?? '';
+  }
+
+  /** Select a preset. With unsaved changes the user is asked first: selecting discards them, on the pedal too. */
+  async select(index: number): Promise<void> {
+    if (!this.ready || index < 0 || index >= PRESET_COUNT) return;
+    if (this.dirty && this.current !== null) {
+      const ok = await this.ask<'discard'>({ kind: 'discard', index: this.current, label: presetLabel(this.current), target: presetLabel(index) });
+      if (!ok) return;
+    }
+    await this.run(`Selecting ${presetLabel(index)}`, (client) => client.selectPreset(index));
+  }
+
+  step(direction: 1 | -1) {
+    if (this.current === null) return Promise.resolve();
+    return this.select((this.current + direction + PRESET_COUNT) % PRESET_COUNT);
+  }
+
+  /** The current preset is a user preset: it can be saved and renamed. */
+  get storable() {
+    return this.ready && this.current !== null && this.current < USER_PRESET_COUNT;
+  }
+
+  /** What differs between the stored preset and the live buffer. Reads the stored preset (a read, nothing else). */
+  async unsavedChanges(): Promise<DiffRow[] | undefined> {
+    const index = this.current;
+    if (index === null) return undefined;
+    return this.run('Comparing with the stored preset', async (client) => {
+      const stored = await client.readStored(index);
+      const { live } = await client.readLive();
+      return presetDiff(stored.preset, live, this.index);
+    });
+  }
+
+  /**
+   * Save the live buffer to the current user preset. The dialog shows what differs from the stored preset and asks
+   * for the name; only its "Save" leads to the write.
+   */
+  async save(): Promise<boolean> {
+    const index = this.current;
+    if (!this.storable || index === null) return false;
+    const rows = await this.unsavedChanges();
+    if (!rows) return false;
+    const answer = await this.ask<'save'>({ kind: 'save', index, label: presetLabel(index), name: this.presetName(index), rows });
+    if (!answer || !isValidName(answer.name) || this.current !== index) return false;
+    const done = await this.run(`Saving ${presetLabel(index)}`, (client) => client.savePreset(index, answer.name, { confirm: true }));
+    return done !== undefined;
+  }
+
+  /** Rename the current user preset, after the dialog's yes. */
+  async rename(): Promise<boolean> {
+    const index = this.current;
+    if (!this.storable || index === null) return false;
+    const answer = await this.ask<'rename'>({ kind: 'rename', index, label: presetLabel(index), name: this.presetName(index) });
+    if (!answer || !isValidName(answer.name) || answer.name === this.presetName(index) || this.current !== index) return false;
+    const done = await this.run(`Renaming ${presetLabel(index)}`, (client) => client.renamePreset(index, answer.name, { confirm: true }));
+    return done !== undefined;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The live sound
+
+  moduleOn(module: number): boolean {
+    return !!this.live && ((this.live.enabledMask >>> module) & 1) === 1;
+  }
+
+  setModule(module: number, on: boolean) {
+    return this.run(`Switching a module ${on ? 'on' : 'off'}`, (client) => client.setModule(module, on));
+  }
+
+  /** The AMP uses Clone (true) or its amp models (false). */
+  setAmpClone(useClone: boolean) {
+    return this.run('Switching the AMP mode', (client) => client.setAmpMode(useClone));
+  }
+
+  /** Effects and parameters can be changed: there is a catalogue that knows their numbers and ranges. */
+  get canEditEffects() {
+    return this.ready && this.index !== null;
+  }
+
+  setEffect(module: number, effect: number) {
+    if (!this.index?.effect(module, effect)) return Promise.resolve(undefined);
+    return this.run('Choosing an effect', (client) => client.setEffect(module, effect));
+  }
+
+  /** The value of a parameter as the slider shows it: the one being dragged, else the pedal's. */
+  paramValue(module: number, parameter: number): number {
+    return this.edits[`p${module}.${parameter}`] ?? this.live?.values[module]?.[parameter] ?? 0;
+  }
+
+  /** Set a parameter of the module's current effect. `final`: the slider was released, read the value back. */
+  setParameter(module: number, param: CatalogParam, value: number, final: boolean) {
+    const synced = param.sync != null && this.live?.values[module]?.[param.sync] === 1;
+    const send = synced ? Math.round(value) : snap(param, value);
+    return this.stream(`p${module}.${param.id}`, send, final, (v, last) =>
+      this.run(`Setting ${param.name}`, (client) => client.setParameter(module, param.id, v, { readBack: last })));
+  }
+
+  /** Turn the Sync switch that governs `param` on or off; the pedal then puts a note division or the default into it. */
+  setSync(module: number, param: CatalogParam, sync: boolean) {
+    return this.run(`Switching Sync ${sync ? 'on' : 'off'}`, (client) => client.setSynced(module, param.id, { sync }));
+  }
+
+  /** Move a module one place in the chain; DRV, AMP, IR and EQ move together. */
+  moveModule(module: number, direction: -1 | 1) {
+    const order = this.live && moveModule(this.live.chain, module, direction);
+    if (!order) return Promise.resolve(undefined);
+    return this.run('Changing the chain order', (client) => client.setChain(order));
+  }
+
+  get volume(): number {
+    return this.edits.volume ?? this.live?.volume ?? 0;
+  }
+
+  setVolume(volume: number, final: boolean) {
+    return this.stream('volume', Math.round(volume), final, (v, last) => this.run('Setting the preset volume', (client) => client.setPresetVolume(v, { readBack: last })));
+  }
+
+  get tempo(): number {
+    return this.edits.tempo ?? this.live?.bpm ?? 120;
+  }
+
+  setTempo(bpm: number, final: boolean) {
+    const value = Math.min(TEMPO_MAX, Math.max(TEMPO_MIN, Math.round(bpm)));
+    return this.stream('tempo', value, final, (v, last) => this.run('Setting the tempo', (client) => client.setTempo(v, { readBack: last })));
+  }
+
+  /** One tap; from the second tap on the pedal reports the tempo it worked out. */
+  tap() {
+    return this.run('Tap tempo', (client) => client.tapTempo());
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Tuner, looper screen and drum machine: control changes. The pedal never reports their state.
+
+  setTuner(open: boolean) {
+    return this.run(`${open ? 'Opening' : 'Closing'} the tuner`, (client) => client.setTuner(open));
+  }
+
+  setLooperScreen(open: boolean) {
+    return this.run(`${open ? 'Opening' : 'Closing'} the looper screen`, (client) => client.setLooperScreen(open));
+  }
+
+  setDrumEditor(open: boolean) {
+    return this.run(`${open ? 'Opening' : 'Closing'} the drum editor`, (client) => client.setDrumEditor(open));
+  }
+
+  setDrumPlaying(playing: boolean) {
+    return this.run(`${playing ? 'Starting' : 'Stopping'} the drums`, (client) => client.setDrumPlaying(playing));
+  }
+
+  setDrumRhythm(rhythm: number) {
+    return this.run('Choosing the drum rhythm', (client) => client.setDrumRhythm(rhythm));
+  }
+
+  get drumVolume(): number | null {
+    return this.edits.drumVolume ?? this.unreported.drums.volume;
+  }
+
+  setDrumVolume(volume: number) {
+    return this.stream('drumVolume', Math.round(volume), true, (v) => this.run('Setting the drum volume', (client) => client.setDrumVolume(v)));
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Global settings
+
+  /** Read the global settings again (the pedal does not report changes made in its own menu). */
+  refreshSettings() {
+    return this.run('Reading the settings', (client) => client.readSettings());
+  }
+
+  /**
+   * Write staged changes of the global settings. They are stored on the pedal at once, so the dialog lists every
+   * one first; only its yes leads to the writes. The jack type goes first: the targets depend on it.
+   */
+  async writeSettings(changes: SettingChange[]): Promise<boolean> {
+    if (!this.ready || changes.length === 0) return false;
+    const ok = await this.ask<'settings'>({ kind: 'settings', changes: plain(changes) });
+    if (!ok) return false;
+    const ordered = [...changes].sort((a, b) => Number(b.key === 'jackType') - Number(a.key === 'jackType'));
+    for (const change of ordered) {
+      const done = await this.run(`Writing ${change.label}`, (client) => {
+        if (change.key === 'expression') return client.setExpressionTarget(change.to, { confirm: true });
+        if (change.key.startsWith('footswitch:')) return client.setFootswitchTarget(Number(change.key.slice(11)), change.to, { confirm: true });
+        return client.writeSetting(change.key, change.to, { confirm: true });
+      });
+      if (done === undefined) return false;
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Backups: reads only
+
+  /** Reads all 100 stored presets. Null when it was stopped or failed. */
+  async readAllPresets(what: string): Promise<StoredPreset[] | null> {
+    if (!this.ready || this.progress) return null;
+    this.cancelRead = false;
+    this.progress = { what, done: 0, total: PRESET_COUNT };
+    const presets: StoredPreset[] = [];
+    try {
+      for (let index = 0; index < PRESET_COUNT; index++) {
+        if (this.cancelRead) return null;
+        const stored = await this.run(`Reading ${presetLabel(index)}`, (client) => client.readStored(index));
+        if (!stored) return null;
+        presets.push({ index, name: stored.name, preset: stored.preset });
+        this.progress = { what, done: index + 1, total: PRESET_COUNT };
+        await new Promise((resolve) => setTimeout(resolve, 0)); // let the page draw the progress and take a click on Stop
+      }
+      return presets;
+    } finally {
+      this.progress = null;
+    }
+  }
+
+  stopReading() {
+    this.cancelRead = true;
+  }
+
+  /** All presets of the pedal as a backup. */
+  async backup(): Promise<{ filename: string; backup: BackupFile } | null> {
+    const presets = await this.readAllPresets('Reading the presets');
+    if (!presets) return null;
+    const created = new Date();
+    const backup = makeBackup(presets, { created, app: APP_VERSION, firmware: this.settings?.firmwareText ?? null });
+    this.note(`Backup: read ${presets.length} presets from the pedal.`);
+    return { filename: backupFilename(created), backup };
+  }
+
+  /** A backup against what the pedal holds now. */
+  async compare(backup: BackupFile): Promise<CompareRow[] | null> {
+    const presets = await this.readAllPresets('Comparing with the pedal');
+    return presets ? compareBackup(backup, presets, this.index) : null;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Self-test
+
+  /**
+   * Reads the pedal's state twice and compares; with `writes`, also changes the preset volume and the tempo by one
+   * step, reads them back and puts them back. Nothing is stored, but the pedal marks the preset as changed.
+   */
+  async runSelfTest(writes: boolean): Promise<void> {
+    const client = this.conn?.client;
+    if (!client || !this.ready) return;
+    const results: SelfTestResult[] = [];
+    this.selfTest = results;
+    const add = (r: SelfTestResult) => {
+      results.push(r);
+      this.selfTest = [...results];
+    };
+    const check = async (name: string, test: () => Promise<string>) => {
+      try {
+        add({ name, status: 'pass', detail: await test() });
+      } catch (e) {
+        add({ name, status: 'fail', detail: errorText(e) });
+      }
+    };
+    await check('Current preset', async () => `${presetLabel(await client.readCurrentPreset())}`);
+    await check('Live buffer, read twice', async () => {
+      const a = await client.readLive();
+      const b = await client.readLive();
+      if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error('two reads in a row differ');
+      return `${a.live.moduleCount} modules, volume ${a.live.volume}, ${a.live.bpm} BPM`;
+    });
+    await check('Global settings', async () => `firmware ${(await client.readSettings()).firmwareText}`);
+    await check('Preset names', async () => `${(await client.readNames()).length} names`);
+    const index = this.current;
+    if (index !== null) await check(`Stored preset ${presetLabel(index)}`, async () => `"${(await client.readStored(index)).name}"`);
+    if (!writes || !this.live) {
+      add({ name: 'Live writes', status: 'skip', detail: 'not asked for' });
+    } else {
+      const cycle = async (unit: string, original: number, changed: number, set: (v: number) => Promise<Preset | null>, get: (p: Preset) => number) => {
+        try {
+          const live = await set(changed);
+          if (!live || get(live) !== changed) throw new Error(`sent ${changed}, the pedal reads ${live ? get(live) : 'nothing'}`);
+          return `${original} → ${changed} → ${original} ${unit}`.trim();
+        } finally {
+          const back = await set(original);
+          if (!back || get(back) !== original) throw new Error(`putting ${original} back did not work: set it by hand`);
+        }
+      };
+      const { volume, bpm } = this.live;
+      await check('Preset volume, set and put back', () => cycle('', volume, volume < 100 ? volume + 1 : volume - 1, (v) => client.setPresetVolume(v), (p) => p.volume));
+      await check('Tempo, set and put back', () => cycle('BPM', bpm, bpm < TEMPO_MAX ? bpm + 1 : bpm - 1, (v) => client.setTempo(v), (p) => p.bpm));
+    }
+    this.sync();
+    this.note(`Self-test: ${results.filter((r) => r.status === 'pass').length} passed, ${results.filter((r) => r.status === 'fail').length} failed.`, results.some((r) => r.status === 'fail'));
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The catalogue file
+
+  /** Keep a catalogue file in this browser. It is used from the next connection on. Throws when it is not a catalogue. */
+  loadCatalogFile(text: string): CatalogFile {
+    return saveUserCatalog(text);
+  }
+
+  removeCatalogFile() {
+    clearUserCatalog();
+  }
+}
+
+export const editor = new Editor();
+
+/** The settings the panel offers, with how each is shown. Ranges are those of the protocol library's table. */
+export interface SettingControl {
+  key: string;
+  label: string;
+  kind: 'range' | 'switch' | 'choice';
+  min: number;
+  max: number;
+  unit?: string;
+  options?: string[];
+  help?: string;
+}
+
+const range = (key: string, label: string, unit?: string, help?: string): SettingControl => {
+  const [min, max] = SETTING_BY_KEY.get(key)!.write!;
+  return { key, label, kind: 'range', min, max, unit, help };
+};
+const toggle = (key: string, label: string, help?: string): SettingControl => ({ key, label, kind: 'switch', min: 0, max: 1, options: ['Off', 'On'], help });
+
+export const SETTING_CONTROLS: SettingControl[] = [
+  range('masterVolume', 'Master volume'),
+  range('brightness', 'Display brightness'),
+  range('inputLevel', 'Input level', 'dB'),
+  range('usbRecordLevel', 'USB record level', 'dB'),
+  range('monitorLevel', 'Monitor level', 'dB'),
+  range('bluetoothRecordLevel', 'Bluetooth record level', 'dB'),
+  { key: 'usbRecordMode', label: 'USB records', kind: 'choice', min: 0, max: 1, options: ['Dry signal', 'Wet signal'] },
+  toggle('reAmp', 'Re-amp'),
+  toggle('eco', 'Energy saving'),
+  toggle('powerConfirm', 'Confirm before power off'),
+  toggle('batteryOnly', 'Battery-only mode'),
+  { key: 'jackType', label: 'EXP/FS jack', kind: 'choice', min: JACK.expression, max: JACK.dualFootswitch, options: ['Expression pedal', 'Single footswitch', 'Dual footswitch'] },
+];
+
+/** The target controls that belong to a jack type; they are written with their own messages. */
+export function targetControls(jackType: number): SettingControl[] {
+  const fs = (slot: number, label: string): SettingControl => ({ key: `footswitch:${slot}`, label, kind: 'choice', min: 0, max: FOOTSWITCH_TARGETS.length - 1, options: [...FOOTSWITCH_TARGETS] });
+  if (jackType === JACK.expression) return [{ key: 'expression', label: 'Expression pedal controls', kind: 'choice', min: 0, max: EXPRESSION_TARGETS.length - 1, options: [...EXPRESSION_TARGETS] }];
+  if (jackType === JACK.singleFootswitch) return [fs(0, 'External footswitch')];
+  if (jackType === JACK.dualFootswitch) return [fs(2, 'External footswitch 1'), fs(4, 'External footswitch 2')];
+  return [];
+}
+
+/** The value a settings control shows, from the settings as read. */
+export function settingValue(settings: Settings, key: string): number {
+  if (key === 'expression') return (settings.values.expression as number[])[1];
+  if (key.startsWith('footswitch:')) return (settings.values.footswitchTargets as number[])[Number(key.slice(11)) / 2];
+  return settings.values[key] as number;
+}
+
+export function settingText(control: SettingControl, value: number): string {
+  if (control.options) return control.options[value - control.min] ?? String(value);
+  return control.unit ? `${value > 0 && control.min < 0 ? '+' : ''}${value} ${control.unit}` : String(value);
+}

@@ -1,0 +1,215 @@
+// Chain order, differences, backup files, the activity log's text, and the small tables the pages show.
+import { describe, expect, test } from 'vitest';
+import { BACKUP_FORMAT, backupFilename, compareBackup, makeBackup, parseBackup, type StoredPreset } from './backups';
+import { DEMO_CATALOG, indexOf } from './catalog';
+import { canMove, chainBlocks, moveModule } from './chain';
+import { createDemoState, demoName } from './demo';
+import { midiSupport } from './device';
+import { presetDiff, sameSound } from './diff';
+import { HARDWARE_STATUS, HARDWARE_SUMMARY } from './hardware';
+import { TrafficDecoder, describeHostMessage } from './log';
+import { build, cc, encodeHostMessage, encodeMessage, fromHex, isValidChain, isValidName } from './protocol/index.js';
+import { encodeLive, report } from './protocol/sim/encode.js';
+import type { Preset } from './protocol/messages.js';
+import { SETTING_CONTROLS, settingText, settingValue, targetControls } from './store.svelte';
+import { TERMS_VERSION, termsHtml } from './terms';
+
+const index = indexOf(DEMO_CATALOG);
+const state = createDemoState(DEMO_CATALOG);
+const preset = (n = 0): Preset => JSON.parse(JSON.stringify(state.presets[n].preset));
+const stored = (): StoredPreset[] => state.presets.map((p, i) => ({ index: i, name: p.name, preset: JSON.parse(JSON.stringify(p.preset)) }));
+
+describe('chain order', () => {
+  const start = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  test('six blocks; the amp block moves as one', () => {
+    expect(chainBlocks(start)).toEqual([[0], [1], [2, 3, 4, 5], [6], [7], [8]]);
+    expect(moveModule(start, 0, 1)).toEqual([1, 0, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(moveModule(start, 4, -1)).toEqual([0, 2, 3, 4, 5, 1, 6, 7, 8, 9]);
+    expect(moveModule(start, 8, -1)).toEqual([0, 1, 2, 3, 4, 5, 6, 8, 7, 9]);
+  });
+  test('the ends do not move, and every move gives an order the library accepts', () => {
+    expect(canMove(start, 0, -1)).toBe(false);
+    expect(canMove(start, 8, 1)).toBe(false);
+    let order = start;
+    for (let i = 0; i < 200; i++) {
+      const next = moveModule(order, (i * 7) % 9, i % 3 ? 1 : -1);
+      if (next) {
+        expect(isValidChain(next)).toBe(true);
+        order = next;
+      }
+    }
+    expect(order).not.toEqual(start);
+  });
+  test('an order the editor may not write is left alone', () => {
+    const odd = [2, 0, 3, 4, 5, 1, 6, 7, 8, 9];
+    expect(chainBlocks(odd)).toBeNull();
+    expect(moveModule(odd, 0, 1)).toBeNull();
+  });
+});
+
+describe('differences', () => {
+  test('none between a preset and itself, with or without a catalogue', () => {
+    expect(presetDiff(preset(), preset(), index)).toEqual([]);
+    expect(sameSound(preset(), preset(), null)).toBe(true);
+  });
+  test('named with the catalogue', () => {
+    const [a, b] = [preset(), preset()];
+    b.volume = 12;
+    b.bpm = 99;
+    b.chain = [1, 0, 2, 3, 4, 5, 6, 7, 8, 9];
+    b.enabledMask ^= (1 << 8) | (1 << 9);
+    b.values[3][0] = 71;
+    b.effects[7] = DEMO_CATALOG.modules[7].effects[1].id;
+    b.footswitchMasks[0] |= 1;
+    expect(presetDiff(a, b, index)).toEqual([
+      { section: 'Preset', setting: 'Volume', before: '60', after: '12' },
+      { section: 'Preset', setting: 'Tempo', before: '90 BPM', after: '99 BPM' },
+      { section: 'Preset', setting: 'Chain', before: 'NR → FX1 → DRV → AMP → IR → EQ → FX2 → DLY → RVB', after: 'FX1 → NR → DRV → AMP → IR → EQ → FX2 → DLY → RVB' },
+      { section: 'AMP', setting: 'Gain', before: '30', after: '71' },
+      { section: 'DLY', setting: 'Effect', before: 'Clear Echo', after: 'Dusty Tape' },
+      { section: 'RVB', setting: 'Switch', before: 'on', after: 'off' },
+      { section: 'AMP', setting: 'Uses', before: 'amp models', after: 'Clone' },
+      { section: 'Footswitch', setting: 'Left switches', before: 'DRV', after: 'NR, DRV' },
+    ]);
+  });
+  test('a synced time is shown as a note value', () => {
+    const [a, b] = [preset(), preset()];
+    a.values[7][3] = b.values[7][3] = 1;
+    a.values[7][1] = 4;
+    b.values[7][1] = 7;
+    expect(presetDiff(a, b, index)).toEqual([{ section: 'DLY', setting: 'Time', before: '1/4', after: '1/8' }]);
+  });
+  test('as numbers without a catalogue', () => {
+    const [a, b] = [preset(), preset()];
+    b.values[3][0] = 71.5;
+    b.effects[0] = 999;
+    expect(presetDiff(a, b, null)).toEqual([
+      { section: 'NR', setting: 'Effect', before: 'effect 257', after: 'effect 999' },
+      { section: 'AMP', setting: 'Value 0', before: '30', after: '71.5' },
+    ]);
+  });
+});
+
+describe('backup files', () => {
+  const created = new Date(2026, 11, 11, 9, 30);
+  const backup = () => makeBackup(stored(), { created, app: '2026.12.11.1', firmware: 'V1.0.5' });
+  test('hold all 100 presets and survive the file', () => {
+    const text = JSON.stringify(backup());
+    const read = parseBackup(text);
+    expect(read).toEqual(backup());
+    expect(read.format).toBe(BACKUP_FORMAT);
+    expect(read.presets[57].name).toBe(demoName(7));
+    expect(backupFilename(created)).toBe('smartbox-backup-2026-12-11-0930.json');
+    expect(() => makeBackup(stored().slice(1), { app: 'x', firmware: null })).toThrow(/all 100/);
+  });
+  test('a file that is not a backup is refused with a reason', () => {
+    const broken = (change: (b: ReturnType<typeof backup>) => void, message: RegExp) => {
+      const b = backup();
+      change(b);
+      expect(() => parseBackup(JSON.stringify(b))).toThrow(message);
+    };
+    expect(() => parseBackup('{')).toThrow(/not JSON/);
+    expect(() => parseBackup('{"format":"other"}')).toThrow(/not a Smart Box Editor backup/);
+    broken((b) => ((b as { version: number }).version = 2), /version 2/);
+    broken((b) => (b.created = 'yesterday'), /no date/);
+    broken((b) => b.presets.pop(), /does not hold 100/);
+    broken((b) => (b.presets[3].index = 4), /entry 4 is not preset P04/);
+    broken((b) => b.presets[3].preset.values[2].pop(), /P04: the parameter values/);
+    broken((b) => (b.presets[60].preset.chain = [0]), /F11: the chain/);
+    broken((b) => ((b.presets[0] as { name: unknown }).name = 5), /P01 has no name/);
+  });
+  test('compared with a pedal: equal, or the presets that differ with what differs', () => {
+    const pedal = stored();
+    expect(compareBackup(backup(), pedal, index).every((r) => r.same)).toBe(true);
+    pedal[2].name = 'Other';
+    pedal[2].preset.bpm = 100;
+    pedal[70].preset.values[3][0] = 5;
+    const differing = compareBackup(backup(), pedal, index).filter((r) => !r.same);
+    expect(differing.map((r) => r.label)).toEqual(['P03', 'F21']);
+    expect(differing[0].rows).toEqual([
+      { section: 'Preset', setting: 'Name', before: demoName(2), after: 'Other' },
+      { section: 'Preset', setting: 'Tempo', before: '92 BPM', after: '100 BPM' },
+    ]);
+  });
+});
+
+describe('the activity log', () => {
+  const ok = { confirm: true as const };
+  test('says what the editor sends', () => {
+    const say = (message: Uint8Array) => describeHostMessage(message);
+    expect(say(build.readCurrentPreset())).toBe('read: which preset is current');
+    expect(say(build.readStored(57))).toBe('read: stored preset F08');
+    expect(say(build.selectPreset(3))).toBe('select preset P04');
+    expect(say(build.setModule(7, true))).toBe('DLY on');
+    expect(say(build.setAmpMode(true))).toBe('AMP uses Clone');
+    expect(say(build.setEffect(6, 1793))).toBe('FX2: effect 1793');
+    expect(say(build.setParameter(3, 0, 42.5))).toBe('AMP: parameter 0 = 42.5');
+    expect(say(build.setChain([1, 0, 2, 3, 4, 5, 6, 7, 8, 9]))).toBe('chain order FX1 → NR → DRV → AMP → IR → EQ → FX2 → DLY → RVB');
+    expect(say(build.setPresetVolume(80))).toBe('preset volume 80');
+    expect(say(build.setTempo(240))).toBe('tempo 240 BPM');
+    expect(say(build.setSetting('monitorLevel', -12, ok))).toBe('WRITE SETTING (stored on the pedal): monitorLevel = -12');
+    expect(say(build.savePreset(4, 'My sound', ok))).toBe('SAVE (stored on the pedal): live buffer to P05 as "My sound"');
+    expect(say(build.renamePreset(4, 'Other', ok))).toBe('RENAME (stored on the pedal): P05 to "Other"');
+  });
+
+  test('one line per message, long answers as one line, damage marked', () => {
+    const decoder = new TrafficDecoder();
+    expect(decoder.sent(encodeHostMessage(build.readLive()))).toEqual([{ dir: 'out', hex: '12 41', text: 'read: live buffer', warn: false }]);
+    expect(decoder.sent(cc.drumRhythm(7))).toEqual([{ dir: 'out', hex: 'B0 5E 07', text: 'control change 94 (drum rhythm) = 7', warn: false }]);
+    const frames = encodeMessage(encodeLive(preset()));
+    expect(frames.length).toBeGreaterThan(20);
+    const lines = frames.flatMap((wire) => decoder.received(wire));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ dir: 'in', text: `live buffer (${frames.length} frames)`, warn: false });
+    expect(lines[0].hex).toMatch(/^12 41 .* … \(\d+ bytes\)$/);
+    expect(decoder.received(encodeMessage(report.ack(0))[0])[0]).toMatchObject({ hex: '14 08 00', text: 'acknowledged', warn: false });
+    expect(decoder.received(encodeMessage(report.ack(1))[0])[0].text).toMatch(/status 1 \(arrives after a MIDI port is opened; ignored\)/);
+    expect(decoder.received(encodeMessage(report.presetSelected(84))[0])[0].text).toBe('report: preset changed to F35');
+    expect(decoder.received(encodeMessage(report.moduleMask(0b101))[0])[0].text).toBe('report: modules on: NR DRV');
+    expect(decoder.received(encodeMessage(fromHex('12 99 00'))[0])[0]).toMatchObject({ warn: true, text: expect.stringMatching(/^not understood/) });
+    expect(decoder.received(Uint8Array.of(0xf0, 1, 2, 3, 0xf7))[0]).toMatchObject({ warn: true, text: expect.stringMatching(/^damaged frame/) });
+    // an answer that lost its start: said once, and the next message is read normally
+    const broken = frames.slice(2).flatMap((wire) => decoder.received(wire));
+    expect(broken.some((l) => l.warn && /incomplete answer/.test(l.text))).toBe(true);
+    expect(decoder.received(encodeMessage(report.currentPreset(0))[0])[0].text).toBe('current preset is P01');
+  });
+});
+
+describe('small things the pages show', () => {
+  test('preset names of the demo can be stored on a pedal', () => {
+    const names = new Set(Array.from({ length: 50 }, (_, n) => demoName(n)));
+    expect(names.size).toBe(50);
+    for (const name of names) expect(isValidName(name), name).toBe(true);
+  });
+  test('browser support: Chromium only', () => {
+    const midi = async () => ({}) as never;
+    expect(midiSupport(undefined)).toBe('no-webmidi');
+    expect(midiSupport({ userAgent: 'Safari' })).toBe('no-webmidi');
+    expect(midiSupport({ requestMIDIAccess: midi, userAgent: 'Mozilla/5.0 Gecko/20100101 Firefox/150.0' })).toBe('other-browser');
+    expect(midiSupport({ requestMIDIAccess: midi, userAgent: 'Mozilla/5.0 AppleWebKit/537.36 Chrome/158.0.0.0 Safari/537.36' })).toBe('ok');
+    expect(midiSupport({ requestMIDIAccess: midi, userAgentData: { brands: [{ brand: 'Chromium' }] }, userAgent: '' })).toBe('ok');
+  });
+  test('settings controls cover the twelve writable settings and the targets of each jack type', () => {
+    expect(SETTING_CONTROLS).toHaveLength(12);
+    expect(targetControls(0).map((c) => c.key)).toEqual(['expression']);
+    expect(targetControls(1).map((c) => c.key)).toEqual(['footswitch:0']);
+    expect(targetControls(2).map((c) => c.key)).toEqual(['footswitch:2', 'footswitch:4']);
+    const settings = { values: { monitorLevel: -10, footswitchTargets: [2, 12, 13], expression: [0, 5] } } as never;
+    expect(settingValue(settings, 'monitorLevel')).toBe(-10);
+    expect(settingValue(settings, 'footswitch:4')).toBe(13);
+    expect(settingValue(settings, 'expression')).toBe(5);
+    expect(settingText(SETTING_CONTROLS[2], 3)).toBe('+3 dB');
+    expect(settingText(SETTING_CONTROLS[2], -3)).toBe('-3 dB');
+    expect(settingText(targetControls(0)[0], 5)).toBe('FX2');
+  });
+  test('hardware status says what is simulator only', () => {
+    expect(HARDWARE_SUMMARY).toMatch(/Sending from a browser is not/);
+    expect(HARDWARE_STATUS.find((r) => r.what === 'Sending from the browser')?.status).toBe('simulator');
+    expect(HARDWARE_STATUS.some((r) => r.status === 'pedal')).toBe(true);
+  });
+  test('the terms have a version and name who this is not', () => {
+    expect(TERMS_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(termsHtml()).toMatch(/not a SONICAKE product/);
+    expect(termsHtml()).toMatch(/<h2>You use it at your own risk<\/h2>/);
+  });
+});

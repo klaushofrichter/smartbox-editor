@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Terms of use · Smart Box Editor</title>
+    <meta name="description" content="Terms of use of the Smart Box Editor: unofficial, not affiliated with SONICAKE, at your own risk, without warranty." />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2326272a'/%3E%3Cpath d='M6 20h4l3-10 4 14 3-8h6' fill='none' stroke='%23a3cc1b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <script>
+      // the theme before the first paint: the visitor's choice, else the system's
+      try {
+        const t = localStorage.getItem('smartbox-editor.theme');
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <main id="terms" class="terms-page"></main>
+    <script type="module" src="/src/terms-page.ts"></script>
+  </body>
+</html>
