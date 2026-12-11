@@ -60,6 +60,7 @@ that acts on them.
 - **SB-010 · 2026-12-11 · Claude** — Backups are files: all 100 presets read with `12 4F` into one JSON file
   (`smartbox-editor-backup`, version 1), which can be opened and compared with the pedal. Nothing is kept in the
   browser, and restoring is not part of version 1 (SB-005).
+  *Restoring is in the app since SB-028.*
 - **SB-011 · 2026-12-11 · Klaus** — The public-pages baseline applies: Playwright projects for desktop Chromium,
   Pixel, iPhone WebKit and desktop Firefox with `failOnFlakyTests` and no retries; axe-core WCAG 2.2 AA with zero
   violations in the light and the dark theme; Lighthouse performance at least 90 (median of three) and accessibility,
@@ -232,6 +233,15 @@ that acts on them.
   the drum editor showed when it was opened, and neither started the drums (specification section 2). Turning the
   master volume on the pedal by hand sends no report either, so the settings panel's "read again" stays the way to
   see it.
+- **SB-023 · 2026-12-11 · Klaus** — The factory backup generator is part of this repository, without any
+  third-party data. `tools/factory-backup/` is a command-line tool that rebuilds the 100 presets of a new pedal as
+  a backup file in the editor's format, from the vendor's firmware file and the vendor's app, both of which the
+  user gets from the vendor. The repository holds the code that knows where in those files to look, a description
+  of that layout, and tests that build made-up files. It holds no firmware, no app data and no output: the result
+  contains the vendor's presets and preset names and stays on the user's computer (SB-003 unchanged). The tool
+  refuses to write when firmware and app disagree or a preset does not fit the effects it uses. It never talks to
+  a pedal, and it does not change that restoring a backup is not in the app.
+  *The last clause is superseded by SB-028: the editor restores, also from the file this tool writes.*
 - **SB-024 · 2026-12-11 · Claude** — Hardware status after the second run of the editor on a pedal (11 December
   2026, firmware V1.0.5, editor version 2026.12.11.1 in Chrome on a Mac; the research repository's test plan and its
   specification, sections 4.1 and 6).
@@ -295,3 +305,147 @@ that acts on them.
   change that would switch it was never sent to a pedal, so the editor neither shows nor switches it and the panel
   says so; (c) how many modules a footswitch can hold is not known beyond two; the editor sets no limit of its own
   and relies on the read-back. From the editor all of this is tested against the simulated pedal only.
+- **SB-028 · 2026-12-11 · Klaus** — "Yes, we want to restore." The goal, in his words through the hardware session:
+  "a backup file that can be written to the pedal to restore the original state." This supersedes "restoring a
+  backup" in the not-in-the-app lists of SB-005 (5) and SB-010, and the last clause of SB-023. Everything else in
+  SB-005 stands: the library's client and its send guard, no bytes built in the app, a question before stored data
+  is overwritten.
+- **SB-029 · 2026-12-11 · Claude** — What a restore does, from what the hardware session established on a pedal
+  (specification sections 7, 8.7 and 9).
+  (1) *Only user presets P01–P50 are written.* Writing to a factory preset was never tried and is not authorised:
+  the editor never attempts it, in no path. Factory presets in a backup are compared, never written.
+  (2) *Reset to factory:* for each chosen P(n), one copy (`11 4B`) from the pedal's own F(n), then the stored P(n)
+  is read and compared with the stored F(n). Byte for byte; the copy that was verified on a pedal.
+  (3) *From a backup file,* per chosen user preset, in this order: the pedal's stored preset already equals the
+  file's (name and every field) → nothing to do; some stored preset on the pedal, factory or user, equals the
+  file's preset in every field → one copy from it, the factory preset of the same number first, then one that
+  already has the name, then the lowest number, and a rename (`11 4C`) if the name still differs; the pedal's own
+  P(n) has the sound and only the name differs → a rename; else → rebuild.
+  (4) *Rebuild:* select P(n) (`11 43`); bring the live sound to the file's preset with live writes for what
+  differs only: chain order, module switches and the AMP's Clone bit, effects (each brings its defaults, so values
+  come after and are worked out from a fresh read), Sync switches before the values they govern, the other
+  parameters, preset volume, tempo, footswitch assignments (removals before assignments); read the live sound and
+  compare every setting the effects use; only if equal, save under the file's name (`11 4A`); read the stored
+  preset and judge it. A rename and a save are sent to the current preset only, which is why the preset is
+  selected first: neither was tried on a pedal for another one.
+  (5) *Two kinds of equal.* **Identical:** the stored preset equals what was wanted in every field, which is what
+  the pedal sends as the same bytes. **Same settings:** every setting an effect uses, the name and section `0004`
+  are equal, and values differ only in slots the module's effect does not use; the result gives their number. Such
+  left-overs exist in real presets, and no live write reaches them: the library refuses a parameter number the
+  effect lacks, because the pedal would write it into parameter 0 (SB-014). A copy restores them, so a preset
+  that a stored preset still equals comes back identical all the same.
+  (6) *Refused before anything is sent, with the reason in the plan,* for a preset that would have to be rebuilt:
+  no catalogue; an effect that is not the catalogue's for its module; a value outside its range, a switch that is
+  not 0 or 1, a note value outside 0–10 while Sync is on; a name the pedal cannot hold; preset volume, tempo,
+  switches or chain order outside what the library sends; section `0004` other than `1, 1` (every preset read from
+  a pedal has that, and no message is known that writes it); format fields that differ from the pedal's (nothing
+  writes them); a module on both footswitches (never written to a pedal, SB-027). A refused preset is skipped and
+  the run goes on with the others.
+  (7) *Not built:* starting a rebuild from the most similar stored preset by a copy, to save writes. It would add
+  a second persistent write per preset and a choice that is hard to test; a rebuild already writes only what
+  differs.
+  (8) The file the factory backup tool writes (SB-023) is a backup like any other: on a pedal whose factory presets
+  equal it, every user preset that differs is restored by one copy.
+- **SB-030 · 2026-12-11 · Claude** — The plan, the backup and the one question of a restore.
+  (1) Opening a restore sends reads only: the comparison that settles whether the current preset has unsaved
+  changes where that is not known, then all 100 stored presets. The dialog shows the plan from them: per user
+  preset what the pedal holds, what it will become, and *no change*, *copy*, *rename*, *rebuild* or *skipped* with
+  the reason. Only presets that would be written can be ticked; all of those are ticked at first.
+  (2) **A backup made in this session is required, by a button, not by a checkbox.** "Back up first" writes the
+  100 presets just read for the plan as a backup file, so it sends nothing more and holds exactly what the run
+  will overwrite. A box to tick ("I have a backup") was the alternative: it asks for a claim instead of the file,
+  and the file costs one click. A backup written from the Backups dialog counts as well, as long as nothing
+  stored has changed since: the editor's own save, rename, copy or restore ends that, and so does a save or rename
+  the pedal reports from its own controls, and a new connection.
+  (3) **One question for the whole run:** the button names the count ("Overwrite 3 presets on the pedal") and the
+  warning lists the presets. There is no further question per preset (SB-006 asks for one per persistent write;
+  here the one question lists every write of the run, as the settings dialog does for its list). Copies, saves
+  and renames are sent only after it; `confirm: true` for them is in the store's `restore`, after the question,
+  and `store.test.ts` checks that.
+  (4) Unsaved changes on the current preset are asked about before the plan opens, with the existing question
+  ("Discard and go on"): a restore selects presets, which discards them. Nothing is discarded before the run.
+  (5) The dialog says in one line that restoring has been tried only against a simulated pedal.
+- **SB-031 · 2026-12-11 · Claude** — How a run behaves.
+  (1) *Nothing is assumed.* After every copy and every save the stored preset is read (`12 4F`) and judged against
+  what was wanted, whatever the library's own read-back said; the source of a copy is read again right before the
+  copy and must still be what the plan saw; the live sound is read and compared before a save. What a save does to
+  slots an effect does not use, and what an effect select does to a module's other slots, is not known from a
+  pedal: the judgement after the read-back covers either behaviour.
+  (2) *Never a save after a live compare that failed.*
+  (3) *The first thing that does not fit ends the run:* a write that is not acknowledged, a pedal that stops
+  answering, a read-back the library rejects, a live sound that still differs, a stored preset that is not what
+  was wanted. Nothing more is sent and nothing is selected: the pedal is left as it is. The result names the
+  presets that are done, the one that was under way, the step, and what is known: "stored P(n) was not changed"
+  when no copy, save or rename had left for it; otherwise the stored preset is read once more if the pedal still
+  answers, and the result says whether it is what was wanted, unchanged, or something else; if it cannot be read,
+  that it holds either what it held or what the message wrote. A stored preset changes with one message only, so
+  there is no half-written one.
+  (4) When the run stopped in a rebuild, the preset under way is the current one and may hold unsaved changes of
+  the run; the dialog says so and offers **Discard**, which selects that preset again. The editor does not do it
+  by itself.
+  (5) *Stop after this preset* ends a run after the preset under way; the others are "not done". A run cannot be
+  closed away or left with Escape while it is under way.
+  (6) *At the end of a run that was not stopped by a failure, the preset that was current before is selected
+  again,* and the dialog says whether it was one of the restored ones. This is the one place where the editor
+  selects by itself after a copy (SB-019 otherwise): the dialog announces it, the unsaved changes were asked about,
+  and without it the pedal could keep playing a sound that is no longer stored anywhere.
+  (7) *The report* is a text file the dialog offers ("Save the report"), not a download the page starts by itself:
+  a download without a click, long after the click that started the run, is something browsers hold back. It lists
+  every preset with the plan and the result, where a run stopped, what was done at the end, and how often an
+  acknowledgement was late or an answer was asked for again. The activity log carries the same, with every message
+  decoded as usual (a copy is decoded there now too).
+  (8) Late and lost answers are the library's business as before (specification 4.1): a held acknowledgement is
+  waited for and the write is not repeated, a read is asked once more. A connection that is lost in the middle of
+  a run sends nothing more (SB-015).
+- **SB-032 · 2026-12-11 · Claude** — Where a restore starts. In **Backups**: "Reset user presets to factory…" (all
+  50 planned) and, with a backup file open, "Restore user presets from *file*…" (all 50 planned) and "Restore…" on
+  each user preset of the file (that one preset). In the preset list: "Reset…" on each user preset (that one, from
+  its factory preset). The single-preset ways are there so that the first run on a pedal can be on user preset 50
+  alone. The demo restores like a pedal, against its simulated one. Hardware status: restore is "simulator only"
+  in About, the README and `CLAUDE.md` until a run on a pedal.
+- **SB-033 · 2026-12-11 · Claude** — The simulated pedal for restore, and what it assumes. It already copied, saved,
+  loaded a stored preset on select, brought defaults on an effect select and kept section `0004` at `1, 1`. Marked
+  as assumptions in the library now, and switchable for tests (`assumptions`): a save stores slots the effects do
+  not use as the live sound holds them; an effect select leaves the module's slots the new effect does not use.
+  Also assumed, as before: a copy onto the current preset leaves the live sound alone; a user preset as the source
+  of a copy behaves like a factory preset; a factory preset as a destination is acknowledged and not stored (the
+  editor never sends that). New faults for tests: an answer that comes late, and a fault at the nth message with
+  an opcode (held acknowledgement, lost start, late answer, silence before or after the message is carried out), so
+  that every step of a run can be hit. The library was changed in the research repository and synced.
+- **SB-034 · 2026-12-11 · Claude** — A late answer is not another program. In the third run on a pedal (editor
+  version 2026.12.11.2) the first answer to a `12 43` came 1.5 s late; the editor had asked again, as specification
+  4.1 says, both answers arrived, and the editor showed "Another program seems to be talking to the pedal" although
+  none was. The library's client now keeps count: for each of its own messages that ran into its time limit with
+  nothing received, one answer of that kind that arrives within ten seconds is its own late answer (`lateAnswer`):
+  dropped, never applied, noted in the activity log as "Late answer". The banner and its log line are for what
+  nothing the editor sent explains: an answer to a read it never sent, an acknowledgement without a write; the
+  banner's text says so. Ten seconds is a choice: long against the 1.5 s seen, short enough that a stranger is not
+  excused for long. This amends the last sentence of SB-007.
+- **SB-035 · 2026-12-11 · Claude** — Two honest controls in the tools panel, from the same run.
+  (1) *Drum rhythm.* The hardware session says the pedal has 100 rhythms; control change 94 is verified for the
+  values 0–9 only, and the library sends nothing else. Nothing wider is sent. The list is now called "Metronome
+  type", the panel says that these are the ten types tried on a pedal and that more rhythms on the pedal are not
+  yet supported, and the README lists it under "Not yet".
+  (2) *A value that is not known is not stepped.* With the drum volume "not known", one step up sent 51: the
+  slider stood at an invented 50. While the editor has sent no value, the drum volume and the looper's record and
+  play volume now have no slider and no step buttons, only a number field and "Set"; the first value is typed in
+  full, and the panel says why. After that the slider and the steps work from the value sent. Reviewed with the
+  same question: the drum type is a list with no steps and shows "not known" until chosen; tuner, looper screen,
+  drum editor, play/stop, the looper's transport and placement are buttons that send a fixed value each. The
+  preset volume, tempo and every parameter show what the pedal reported, so their steps start from a real value.
+- **SB-036 · 2026-12-11 · Claude** — Hardware status after the third run of the editor on a pedal (11 December
+  2026, firmware V1.0.5, editor versions 2026.12.11.2 and 2026.12.11.3 in Chrome on a Mac; reported by the hardware
+  session).
+  (1) **Verified on a pedal now**, and no longer "simulator only" in About, the README and `CLAUDE.md`: opening and
+  closing the drum editor; drum rhythm and volume, with the pedal on its main screen and with its drum screen
+  open; the footswitch panel adding and removing a module (`11 4D`), after which the pedal's footswitch switched
+  the assigned modules together and the editor followed; connecting by itself, again.
+  (2) **A new fact for the drum panel:** with its drum screen open, the pedal's display does not redraw when a
+  rhythm or volume arrives; the new value shows only after DRUM is pressed on the pedal to step to that item. The
+  panel and the README say so in one line.
+  (3) **Confirmed:** from "not known" the drum volume slider stood at 50 and one step sent 51 (SB-035 (2)), and a
+  late answer was taken for another program (SB-034).
+  (4) **Still simulator only:** restore (SB-028 to SB-033), copying a preset from the editor, the looper panel, the
+  settings read again after a change made by hand (SB-026), and the three states of the unsaved-changes button. A
+  module on both footswitches is still not offered (SB-027).
+

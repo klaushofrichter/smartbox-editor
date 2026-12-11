@@ -78,9 +78,17 @@ export const DEFAULT_TIMEOUTS = Object.freeze({
   controlChange: 50,
   /** quiet time after a report before the client reads again on its own, so that it does not send into a run of reports */
   follow: 50,
+  /**
+   * how long after the client gave up waiting for an answer that answer still counts as its own when it arrives
+   * after all (section 4.1: an answer was seen 1.5 s late, after the client had asked again). Within this time it
+   * is a `lateAnswer`; later, or without a question of this client behind it, it is somebody else's traffic
+   */
+  lateAnswer: 10000,
 });
 
 const OP_READ_CURRENT = 0x1243;
+/** What the pedal sends only in answer to a read (`live` also when it pushes a live buffer by itself). */
+const ANSWER_TYPES = new Set(['currentPreset', 'live', 'settings', 'names', 'stored', 'irNames', 'cloneNames']);
 const clone = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
 const sameFloat = (a, b) => Math.fround(a) === Math.fround(b);
 /**
@@ -150,8 +158,18 @@ export class SmartBoxClient {
     this._stopReason = null;
     this._refresh = { live: false, names: false };
     this._followTimer = null;
-    /** Counters for diagnosis; `lateAcks`, `retriedReads` and `strays` show how often section 4.1 was needed. */
-    this.stats = { sent: 0, lateAcks: 0, retriedReads: 0, strays: 0, framingErrors: 0 };
+    /**
+     * Answers this client stopped waiting for and that may still arrive (section 4.1): one entry per message that
+     * ran into its time limit with nothing received, `key` being the read's opcode or 'ack'. Each entry excuses
+     * one late answer and lapses after `timeouts.lateAnswer`.
+     * @type {{ key: number | 'ack', timer: unknown }[]}
+     */
+    this._owed = [];
+    /**
+     * Counters for diagnosis; `lateAcks`, `retriedReads`, `lateAnswers` and `strays` show how often section 4.1
+     * was needed. `lateAnswers`: answers to this client's own messages that came after it had stopped waiting.
+     */
+    this.stats = { sent: 0, lateAcks: 0, retriedReads: 0, strays: 0, framingErrors: 0, lateAnswers: 0 };
     /** @type {Shadow} */
     this.shadow = {
       currentPreset: null,
@@ -178,7 +196,13 @@ export class SmartBoxClient {
    *   `presetVolume`, `tempo`, `syncChanged`, `live`). The second argument is `{ duringWrite }`: true when the
    *   report came between a write of this client and its acknowledgement
    * - `shadow` (shadow): the shadow changed
-   * - `stray` ({ status }): an acknowledgement nobody waited for, such as `14 08 01` after the port was opened
+   * - `stray` ({ status }): an acknowledgement nobody waited for, such as `14 08 01` after the port was opened.
+   *   With status 0 and no write of this client behind it, another program is writing to the pedal
+   * - `lateAnswer` ({ kind: 'read' | 'ack', opcode, type }): the answer to a message of this client arrived after
+   *   the client had stopped waiting for it (it asked again, or gave the write up). Expected now and then
+   *   (section 4.1); it is ignored, changes nothing, and is not emitted as `report` or `stray`. An answer to a
+   *   read this client never sent is still a `report` with the answer's type (`currentPreset`, `settings`,
+   *   `names`, `stored`, `irNames`, `cloneNames`, `live`): somebody else's traffic
    * - `framingError` (error), `protocolError` (error, bytes): something arrived that could not be used
    * - `stopped` ({ reason }): the pedal went silent and the client stopped sending
    * - `followError` (error): reading again after a report failed
@@ -255,6 +279,32 @@ export class SmartBoxClient {
     }
   }
 
+  /** The client gave up waiting for an answer to its own message: one late answer of that kind is excused. */
+  _owe(key) {
+    const entry = { key, timer: null };
+    entry.timer = this._timers.setTimeout(() => {
+      const at = this._owed.indexOf(entry);
+      if (at >= 0) this._owed.splice(at, 1);
+    }, this.timeouts.lateAnswer);
+    // a real timer must not keep a program alive only to forget an answer that never came
+    /** @type {any} */ (entry.timer)?.unref?.();
+    this._owed.push(entry);
+  }
+
+  /** Takes one excused late answer of this kind off the list. @returns {boolean} whether there was one */
+  _settleOwed(key) {
+    const at = this._owed.findIndex((entry) => entry.key === key);
+    if (at < 0) return false;
+    this._timers.clearTimeout(this._owed[at].timer);
+    this._owed.splice(at, 1);
+    return true;
+  }
+
+  _lateAnswer(kind, opcode, type) {
+    this.stats.lateAnswers++;
+    this._emit('lateAnswer', { kind, opcode, type });
+  }
+
   _framingError(error) {
     this.stats.framingErrors++;
     if (this._pending) this._pending.broken = true;
@@ -277,7 +327,11 @@ export class SmartBoxClient {
       if (parsed.status === 0 && pending && pending.kind === 'write') {
         pending.done({ ok: true, reports: pending.reports });
       } else if (parsed.status === 0 && pending && pending.wantAck && !pending.ackSeen) {
+        this._settleOwed('ack'); // the held acknowledgement the rule-3 check waits for
         pending.ackSeen = true;
+      } else if (parsed.status === 0 && this._settleOwed('ack')) {
+        // The acknowledgement of a write this client gave up on, later than the rule-3 check allows for.
+        this._lateAnswer('ack', 0x1408, 'ack');
       } else {
         // 14 08 01 arrives about 0.3 s after the port is opened (section 4.1). It is never taken as the
         // acknowledgement of a write: only status 0 means "accepted".
@@ -288,6 +342,13 @@ export class SmartBoxClient {
     }
     if (pending && pending.kind === 'read' && ((data[0] << 8) | data[1]) === pending.opcode && parsed.type !== 'presetSelected') {
       pending.done({ ok: true, message: parsed, data });
+      return;
+    }
+    // An answer nobody waits for (any more). When this client asked for it and gave up waiting, it is its own
+    // late answer (section 4.1): dropped quietly, and never applied, since a newer answer has been used since.
+    // The pedal's own report of a preset change shares the opcode 12 43 and is not an answer.
+    if (ANSWER_TYPES.has(parsed.type) && this._settleOwed((data[0] << 8) | data[1])) {
+      this._lateAnswer('read', (data[0] << 8) | data[1], parsed.type);
       return;
     }
     const duringWrite = !!pending && pending.kind === 'write';
@@ -442,7 +503,11 @@ export class SmartBoxClient {
         },
       };
       this._pending = pending;
-      timer = this._timers.setTimeout(() => pending.done({ ok: false, reason: pending.broken ? 'incomplete answer' : 'no answer' }), limit);
+      timer = this._timers.setTimeout(() => {
+        // Nothing came at all: the answer may still be on its way (a broken one has arrived, in pieces).
+        if (!pending.broken) this._owe(kind === 'write' ? 'ack' : opcode);
+        pending.done({ ok: false, reason: pending.broken ? 'incomplete answer' : 'no answer' });
+      }, limit);
       try {
         this._send(wire, { confirm });
         this.stats.sent++;

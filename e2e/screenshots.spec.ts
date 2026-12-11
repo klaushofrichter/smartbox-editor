@@ -95,8 +95,12 @@ test('looper', async ({ page }) => {
   await page.getByRole('button', { name: 'Tuner, looper and drums' }).click();
   const looper = page.getByRole('dialog', { name: 'Tuner, looper and drums' }).getByRole('region', { name: 'Looper' });
   await looper.getByRole('button', { name: 'Open the looper screen' }).click();
-  await looper.getByRole('slider', { name: 'Record volume' }).fill('80');
-  await looper.getByRole('slider', { name: 'Play volume' }).fill('90');
+  // a volume the editor has not sent yet is typed in first
+  await looper.getByRole('spinbutton', { name: 'Record volume' }).fill('80');
+  await looper.getByRole('spinbutton', { name: 'Record volume' }).press('Enter');
+  await looper.getByRole('spinbutton', { name: 'Play volume' }).fill('90');
+  await looper.getByRole('spinbutton', { name: 'Play volume' }).press('Enter');
+  await expect(looper.getByRole('slider', { name: 'Play volume' })).toHaveValue('90');
   await looper.getByRole('button', { name: 'Post (after the effects)' }).click();
   await looper.getByRole('button', { name: 'Record', exact: true }).click();
   await looper.getByRole('button', { name: 'Play', exact: true }).click();
@@ -114,6 +118,40 @@ test('footswitches', async ({ page }) => {
   await expect(nr).toHaveAttribute('aria-pressed', 'true');
   await page.mouse.move(700, 880);
   await shot(section, 'footswitches');
+});
+
+test('restore', async ({ page }) => {
+  // an invented backup: the simulated pedal's made-up presets, changed here so that every kind of row shows
+  await connect(page);
+  const backup = await page.evaluate(() => window.__pedal!.sim.presets.map((p, index) => ({ index, name: p.name, preset: JSON.parse(JSON.stringify(p.preset)) })));
+  backup[5].preset.volume = 17;
+  backup[5].preset.values[3][0] = 71;
+  backup[5].name = 'Evening';
+  backup[6].preset.section4 = [1, 2];
+  backup[6].preset.bpm = 77;
+  backup[7].preset.bpm = 177;
+  backup[7].preset.values[0][6] = 21;
+  await page.evaluate(() => {
+    const { presets } = window.__pedal!.sim;
+    presets[1].preset.volume = 2;
+    presets[2].name = 'Renamed';
+    presets[3].name = 'Lonely';
+    presets[53].preset.volume = 99;
+    presets[4] = { name: 'Else', preset: JSON.parse(JSON.stringify(presets[30].preset)) };
+    presets[54].name = 'Other';
+  });
+  await page.getByRole('button', { name: 'Backups' }).click();
+  const file = { format: 'smartbox-editor-backup', version: 1, created: '2026-12-01T10:00:00.000Z', app: 'test', firmware: null, presets: backup };
+  await page.getByRole('dialog', { name: 'Backups' }).getByLabel('Open a backup file…').setInputFiles({ name: 'my-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  await page.getByRole('button', { name: 'Restore user presets from my-backup.json…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Restore from a backup' });
+  await Promise.all([page.waitForEvent('download'), dialog.getByRole('button', { name: 'Back up first' }).click()]);
+  await page.mouse.move(700, 890);
+  await shot(page, 'restore-plan');
+  await dialog.getByRole('button', { name: 'Overwrite 6 presets on the pedal' }).click();
+  await expect(dialog.getByTestId('restore-outcome')).toContainText('Done.', { timeout: 30_000 });
+  await page.mouse.move(700, 890);
+  await shot(page, 'restore-result');
 });
 
 test('copy', async ({ page }) => {

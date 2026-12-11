@@ -2,6 +2,11 @@
   /**
    * Label, slider and ◀ value ▶ stepper. `onchange(value, final)`: final is false while the slider is being dragged
    * and true when it is released or a step button is used.
+   *
+   * With `unknown` the value is one the editor does not know (the pedal never reports it and nothing was sent yet).
+   * A slider and step buttons would then start from a position the editor made up, and one step would send that
+   * invented number plus one. So there is no slider and no stepper until a value was sent: a number field, empty,
+   * and a Set button. The first value is the user's, typed in full.
    */
   let {
     id,
@@ -11,6 +16,7 @@
     max,
     step = 1,
     disabled = false,
+    unknown = false,
     format = (v: number) => String(v),
     onchange,
   }: {
@@ -21,6 +27,7 @@
     max: number;
     step?: number;
     disabled?: boolean;
+    unknown?: boolean;
     format?: (v: number) => string;
     onchange: (v: number, final: boolean) => void;
   } = $props();
@@ -28,8 +35,27 @@
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
   const digits = $derived(String(step).includes('.') ? String(step).length - String(step).indexOf('.') - 1 : 0);
   const stepBy = (n: number) => onchange(Number(clamp(value + n * step).toFixed(digits)), true);
+  /** While the value is unknown: what the user typed (a number field gives a number, or null while it is empty). */
+  let typed = $state<number | null>(null);
+  const typedOk = $derived(typeof typed === 'number' && Number.isFinite(typed) && typed >= min && typed <= max);
+  function setTyped(e: Event) {
+    e.preventDefault();
+    if (typeof typed !== 'number' || !typedOk || disabled) return;
+    onchange(Number(typed.toFixed(digits)), true);
+    typed = null;
+  }
 </script>
 
+{#if unknown}
+  <form class="row unknown" onsubmit={setTyped}>
+    <label for={id}>{label}</label>
+    <span class="set">
+      <input {id} type="number" {min} {max} {step} {disabled} bind:value={typed} placeholder="not known" aria-describedby="{id}-unknown" />
+      <button type="submit" class="btn" disabled={disabled || !typedOk}>Set</button>
+    </span>
+    <span id="{id}-unknown" class="hint">Not known: type {min} to {max} and choose Set.</span>
+  </form>
+{:else}
 <div class="row">
   <label for={id}>{label}</label>
   <input
@@ -51,6 +77,7 @@
     <button aria-label="Increase {label}" disabled={disabled || value >= max} onclick={() => stepBy(1)}>▶</button>
   </div>
 </div>
+{/if}
 
 <style>
   .row {
@@ -58,6 +85,19 @@
     grid-template-columns: 9.5rem 1fr 10rem;
     align-items: center;
     gap: 14px;
+  }
+  .set {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .set input {
+    width: 8rem;
+    font-size: 1rem;
+  }
+  .hint {
+    color: var(--muted);
+    font-size: 0.88rem;
   }
   .stepper {
     display: grid;

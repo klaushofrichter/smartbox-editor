@@ -52,21 +52,23 @@
     <SliderRow
       id="looper-record-volume"
       label="Record volume"
-      value={editor.looperRecordVolume ?? 50}
+      value={editor.looperRecordVolume ?? 0}
+      unknown={editor.looperRecordVolume === null}
       min={0}
       max={100}
       {disabled}
-      format={(v) => (editor.looperRecordVolume === null ? 'not known' : `last sent: ${v}`)}
+      format={(v) => `last sent: ${v}`}
       onchange={(v, final) => final && editor.setLooperRecordVolume(v)}
     />
     <SliderRow
       id="looper-play-volume"
       label="Play volume"
-      value={editor.looperPlayVolume ?? 50}
+      value={editor.looperPlayVolume ?? 0}
+      unknown={editor.looperPlayVolume === null}
       min={0}
       max={100}
       {disabled}
-      format={(v) => (editor.looperPlayVolume === null ? 'not known' : `last sent: ${v}`)}
+      format={(v) => `last sent: ${v}`}
       onchange={(v, final) => final && editor.setLooperPlayVolume(v)}
     />
     <div class="line" role="group" aria-label="Looper placement">
@@ -95,27 +97,38 @@
       <span class="muted" data-testid="drum-play-state">{sent(u.drums.playing, 'play', 'stop')}</span>
     </div>
     <div class="line">
-      <label for="drum-rhythm">Rhythm</label>
+      <label for="drum-rhythm">Metronome type</label>
       <select id="drum-rhythm" {disabled} value={u.drums.rhythm === null ? '' : String(u.drums.rhythm)} onchange={(e) => editor.setDrumRhythm(Number(e.currentTarget.value))}>
         {#if u.drums.rhythm === null}<option value="" disabled>not known</option>{/if}
         {#each DRUM_RHYTHMS as rhythm, i (i)}
           <option value={String(i)}>{rhythm}</option>
         {/each}
       </select>
+      <span class="muted" data-testid="drum-rhythm-state">{u.drums.rhythm === null ? 'nothing sent yet' : `last sent: ${DRUM_RHYTHMS[u.drums.rhythm]}`}</span>
     </div>
     <SliderRow
       id="drum-volume"
       label="Drum volume"
-      value={editor.drumVolume ?? 50}
+      value={editor.drumVolume ?? 0}
+      unknown={editor.drumVolume === null}
       min={0}
       max={100}
       {disabled}
-      format={(v) => (editor.drumVolume === null ? 'not known' : String(v))}
+      format={(v) => `last sent: ${v}`}
       onchange={(v, final) => final && editor.setDrumVolume(v)}
     />
-    <p class="muted small">
-      Rhythm and volume work with the pedal's drum editor open or closed, and neither starts the drums. The drum
-      tempo is the preset's tempo.
+    <p class="muted small" data-testid="drum-note">
+      The list holds the ten metronome types that were tried on a pedal. The pedal has more rhythms; they are not
+      yet supported, because their numbers have not been verified. The type and the volume work with the pedal's
+      drum editor open or closed, and neither starts the drums. The drum tempo is the preset's tempo.
+    </p>
+    <p class="muted small" data-testid="drum-redraw-note">
+      With its drum screen open, the pedal's display does not redraw when a type or volume arrives: the new value
+      shows there after you press DRUM on the pedal to step to that item.
+    </p>
+    <p class="muted small" data-testid="unknown-note">
+      A volume the editor has not sent yet is not known here: the pedal never reports it. Until you set one, there
+      is no slider and no step button, so that nothing is sent that starts from a made-up number.
     </p>
   </section>
 </Dialog>

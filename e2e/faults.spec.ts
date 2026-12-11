@@ -97,11 +97,32 @@ test('another program on the same MIDI port: its answers are ignored, and the ed
   await page.evaluate(() => window.__pedal!.inject('14 08 00'));
   await expect(note).toBeVisible();
   await page.getByRole('button', { name: 'Activity log and self-test' }).click();
-  await expect(page.getByRole('log')).toContainText('An answer arrived that this editor did not ask for');
-  await expect(page.getByRole('log')).toContainText('An acknowledgement arrived that this editor did not wait for');
+  await expect(page.getByRole('log')).toContainText('An answer arrived to a read this editor never sent');
+  await expect(page.getByRole('log')).toContainText('An acknowledgement arrived although this editor had written nothing');
   // the editor still works
   await page.getByRole('button', { name: 'Increase Preset volume' }).click();
   await expect(page.getByRole('slider', { name: 'Preset volume' })).toHaveValue('61');
+});
+
+test('a late answer to the editor’s own read is noted as late; no "another program" banner', async ({ page }) => {
+  // Seen on a pedal: selecting a preset, the first answer to 12 43 came 1.5 s late; the editor had asked again,
+  // both answers arrived, and the editor took the second for another program's.
+  await connect(page);
+  await page.evaluate(() => window.__pedal!.sim.faults.when(0x1243, 'delay'));
+  await presetButton(page, 'P09').click();
+  await expect(currentPreset(page)).toHaveText('P09 Thin Glass', { timeout: 10_000 });
+  await page.getByRole('button', { name: 'Activity log and self-test' }).click();
+  await expect(page.getByRole('log')).toContainText('Late answer: the pedal answered a read that the editor had already asked again. The second answer is ignored.');
+  await expect(page.getByRole('log')).toContainText('an answer was incomplete or missing; the editor asked once more');
+  await expect(page.getByText('Another program seems to be talking to the pedal')).toHaveCount(0);
+  await expect(page.getByRole('log')).not.toContainText('never sent');
+  await expect(page.getByTestId('notice')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__pedal!.sim.faultLog)).toEqual(['late answer']);
+  expect((await receivedOpcodes(page)).filter((op) => op === '11 43')).toHaveLength(1); // the write was not repeated
+  // a real stranger is still told apart afterwards
+  await page.evaluate(() => window.__pedal!.inject('12 43 07 00'));
+  await expect(page.getByRole('status').filter({ hasText: 'Another program seems to be talking to the pedal' })).toContainText('an answer to a read it never asked for, or an acknowledgement without a write');
+  await expect(currentPreset(page)).toContainText('P09');
 });
 
 test('a message that is not understood is ignored and shown in the log', async ({ page }) => {

@@ -128,6 +128,14 @@ A write that got no acknowledgement although the pedal answers rejects with `Not
 was applied is then unknown, and a read shows it. `14 08 01`, which can arrive shortly after a port is opened,
 is reported as a `stray` event and never counts as an acknowledgement.
 
+**Late answers are told apart from somebody else's traffic.** An answer can arrive after the client stopped
+waiting for it: seen on the pedal 1.5 s late, when the client had asked again and both answers came. For each of
+its own messages that ran into the time limit with nothing received, the client excuses one late answer of that
+kind for `timeouts.lateAnswer` (10 s): it fires `lateAnswer` (`{ kind: 'read' | 'ack', opcode, type }`), counts
+it in `stats.lateAnswers`, and drops it without touching the shadow. Only what has no question of this client
+behind it is still reported as before: an answer to a read it never sent as a `report` with the answer's type,
+an acknowledgement without a write as `stray` with status 0. That is another program on the port.
+
 An acknowledgement only says the frame arrived (section 4). So:
 
 | Method | After the write |
@@ -215,7 +223,10 @@ Sync (a switch written with the state it already has is only acknowledged), tap 
 (the acknowledgement alone, the directory changed, the live buffer untouched), the looper and the drum machine
 (nothing reported; rhythm and volume with the drum editor open or closed). `pedal.hand.*` makes edits "by hand" with the
 reports the hardware sends. `pedal.faults` injects the three faults of section 4.1: `holdNextAck()`,
-`dropStartOfNextLongAnswer()` and `goSilent()`. `pedal.rejected`, `pedal.dangerous` and `pedal.ruleBreaks`
+`dropStartOfNextLongAnswer()` and `goSilent()`, plus `delayNextAnswer(ms)` for an answer that comes late, and
+`when(opcode, fault, nth)` to inject one of them ('holdAck', 'dropStart', 'delay', 'silent', 'silentAfter') at
+the nth message with an opcode, for a fault in the middle of a longer run. The `assumptions` option switches the
+two things a restore must not rely on (what a save and an effect select do to slots the effect does not use). `pedal.rejected`, `pedal.dangerous` and `pedal.ruleBreaks`
 record what a host should never have sent.
 
 Where the hardware's behaviour is not established, the simulated pedal assumes something and says so in a

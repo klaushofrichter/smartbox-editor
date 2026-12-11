@@ -1192,3 +1192,111 @@ test('the fake clock runs timers in order and settles promises', async () => {
   assert.deepEqual(order, ['a', 'b', 'c']);
   await assert.rejects(clock.settle(new Promise(() => {})), /no timer is left/);
 });
+
+// --- late answers (section 4.1) ------------------------------------------------------------------------------------
+
+test('a late answer to a read the client asked again is its own: noted as lateAnswer, not as somebody else\'s traffic', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent, clock } = rig;
+  const seen = { late: [], reports: [], strays: [] };
+  client.on('lateAnswer', (a) => seen.late.push(a));
+  client.on('report', (r) => seen.reports.push(r.type));
+  client.on('stray', (s) => seen.strays.push(s));
+  pedal.faults.delayNextAnswer(1700); // later than the time limit and the pause before asking again
+  assert.equal(await run(client.readCurrentPreset()), 0);
+  await clock.drain();
+  assert.deepEqual(opcodes(sent), ['12 43', '12 43'], 'asked once more, as rule 2 says');
+  assert.deepEqual(seen.late, [{ kind: 'read', opcode: 0x1243, type: 'currentPreset' }]);
+  assert.deepEqual(seen.reports, []);
+  assert.deepEqual(seen.strays, []);
+  assert.deepEqual([client.stats.retriedReads, client.stats.lateAnswers], [1, 1]);
+  assert.deepEqual(pedal.faultLog, ['late answer']);
+  clean(rig);
+});
+
+test('a late answer that lands in the pause before the second request, or on a later read, is still the client\'s own', async () => {
+  const rig = createRig();
+  const { client, pedal, run, clock } = rig;
+  const seen = { late: [], reports: [] };
+  client.on('lateAnswer', (a) => seen.late.push(a.type));
+  client.on('report', (r) => seen.reports.push(r.type));
+  pedal.faults.delayNextAnswer(1200); // arrives while the client pauses before it asks again
+  assert.equal(await run(client.readCurrentPreset()), 0);
+  await clock.drain();
+  assert.deepEqual(seen, { late: ['currentPreset'], reports: [] });
+  // the live buffer between two 12 43: the late first answer is taken by a later read of the same kind, and the
+  // answer that was meant for that one arrives with nobody waiting
+  pedal.faults.delayNextAnswer(1700);
+  const { index, live } = await run(client.readLive());
+  await clock.drain();
+  assert.equal(index, 0);
+  assert.deepEqual(live, pedal.live);
+  assert.deepEqual(seen, { late: ['currentPreset', 'currentPreset'], reports: [] });
+  // a late live buffer is not taken for one the pedal pushed: the shadow keeps the newer answer
+  pedal.faults.when(0x1241, 'delay', 1, 1700);
+  await run(client.readLive());
+  pedal.hand.setPresetVolume(7);
+  await clock.drain();
+  assert.equal(client.shadow.live.volume, 7);
+  assert.deepEqual(seen.late, ['currentPreset', 'currentPreset', 'live']);
+  clean(rig);
+});
+
+test('answers to reads this client never sent, and acknowledgements without a write, stay somebody else\'s traffic', async () => {
+  const rig = createRig();
+  const { client, pedal, run, clock } = rig;
+  const seen = { late: [], reports: [], strays: [] };
+  client.on('lateAnswer', (a) => seen.late.push(a.type));
+  client.on('report', (r) => seen.reports.push(r.type));
+  client.on('stray', (s) => seen.strays.push(s.status));
+  client.receive(wire('12 43 05 00'));
+  client.receive(wire('14 08 00'));
+  assert.deepEqual(seen, { late: [], reports: ['currentPreset'], strays: [0] });
+  // one late answer is excused per unanswered question, not more: a second one of the same kind is foreign
+  pedal.faults.delayNextAnswer(1700);
+  await run(client.readCurrentPreset());
+  await clock.drain();
+  client.receive(wire('12 43 05 00'));
+  assert.deepEqual(seen, { late: ['currentPreset'], reports: ['currentPreset', 'currentPreset'], strays: [0] });
+  // and only for a while: an answer that comes after `timeouts.lateAnswer` is nobody's
+  pedal.faults.goSilent();
+  await assert.rejects(run(client.readCurrentPreset()), PedalSilentError);
+  await clock.advance(client.timeouts.lateAnswer + 1);
+  client.receive(wire('12 43 00 00'));
+  assert.deepEqual(seen.late, ['currentPreset']);
+  assert.equal(seen.reports.length, 3);
+  // the pedal's own report of a preset change shares the opcode and is never taken for a late answer
+  client.resume();
+  pedal.faults.wake();
+  pedal.faults.delayNextAnswer(1700);
+  const reading = client.readCurrentPreset();
+  await clock.advance(1100);
+  client.receive(wire('12 43 09 00 00 00'));
+  await run(reading);
+  assert.equal(seen.reports.at(-1), 'presetSelected');
+  await clock.drain();
+  assert.equal(seen.late.length, 2);
+});
+
+test('an acknowledgement that arrives after the client gave the write up is a late answer, once', async () => {
+  const rig = createRig();
+  const { client, pedal, run, clock } = rig;
+  const seen = { late: [], strays: [] };
+  client.on('lateAnswer', (a) => seen.late.push(a.kind));
+  client.on('stray', (s) => seen.strays.push(s.status));
+  // a write whose acknowledgement does not come with the 12 43 check either
+  pedal.faults.holdNextAck();
+  const writing = client.setPresetVolume(10, { readBack: false });
+  await clock.advance(5);
+  pedal._held.length = 0; // the pedal keeps it for longer than the check
+  await assert.rejects(run(writing), NotAcknowledgedError);
+  client.receive(wire('14 08 00'));
+  client.receive(wire('14 08 00'));
+  assert.deepEqual(seen, { late: ['ack'], strays: [0] });
+  assert.equal(client.stats.lateAnswers, 1);
+  // a held acknowledgement that does arrive with the check leaves nothing owed
+  pedal.faults.holdNextAck();
+  await run(client.setPresetVolume(11, { readBack: false }));
+  client.receive(wire('14 08 00'));
+  assert.deepEqual(seen, { late: ['ack'], strays: [0, 0] });
+});
