@@ -3,7 +3,7 @@
   // settings overwrite what is stored on the pedal, and deleting the loop erases a recording: each dialog says
   // what, and nothing is sent before its yes.
   import { NAME_LENGTH, USER_PRESET_COUNT, isValidName, presetLabel } from '../lib/protocol/index.js';
-  import type { Question } from '../lib/store.svelte';
+  import { editor, type Question } from '../lib/store.svelte';
   import Dialog from './Dialog.svelte';
   import DiffTable from './DiffTable.svelte';
 
@@ -16,6 +16,11 @@
   let name = $state(question.kind === 'save' || question.kind === 'rename' ? question.name.trim() : '');
   const valid = $derived(isValidName(name));
   const cancel = () => question.answer(null);
+  /** Placement: "do not ask again until the page is reloaded". */
+  let remember = $state(false);
+  // The names in the copy dialog are the editor's, as they are now: a name that changes while the dialog is open
+  // (a rename on the pedal) shows here too, so the warning never names a preset that is no longer there.
+  const nameOf = (index: number) => editor.presetName(index);
 </script>
 
 {#if question.kind === 'save'}
@@ -87,7 +92,7 @@
   <Dialog title="Copy {question.label} to…" onclose={cancel}>
     <form onsubmit={(e) => { e.preventDefault(); if (chosen !== null && question.kind === 'copy') question.answer({ destination: chosen }); }}>
       <p>
-        Copies preset <strong>{question.label} {question.name}</strong> as it is stored on the pedal, with its name, onto
+        Copies preset <strong>{question.label} {nameOf(question.source)}</strong> as it is stored on the pedal, with its name, onto
         a user preset.
         {#if question.unsaved}The unsaved changes you hear now are not part of the copy: save {question.label} first to copy them too.{/if}
       </p>
@@ -96,14 +101,14 @@
         <select id="q-destination" bind:value={destination}>
           <option value="" disabled>Choose a user preset</option>
           {#each userPresets as i (i)}
-            {#if i !== question.source}<option value={String(i)}>{presetLabel(i)} {question.names[i] ?? ''}</option>{/if}
+            {#if i !== question.source}<option value={String(i)}>{presetLabel(i)} {nameOf(i)}</option>{/if}
           {/each}
         </select>
       </section>
       {#if chosen !== null}
         <p class="warning" data-testid="copy-warning">
-          <strong>This overwrites preset {presetLabel(chosen)} {question.names[chosen] ?? ''} on the pedal</strong> with
-          {question.label} {question.name}. What is stored in {presetLabel(chosen)} now is replaced, sound and name, and
+          <strong>This overwrites preset {presetLabel(chosen)} {nameOf(chosen)} on the pedal</strong> with
+          {question.label} {nameOf(question.source)}. What is stored in {presetLabel(chosen)} now is replaced, sound and name, and
           cannot be brought back from here. Back up the pedal first if you may want it again.
           {#if chosen === question.current}{presetLabel(chosen)} is the current preset: the pedal keeps playing the sound it has until you select {presetLabel(chosen)} again.{/if}
         </p>
@@ -134,6 +139,25 @@
       <button class="btn primary" onclick={() => question.kind === 'deleteLoop' && question.answer(true)}>Delete the loop</button>
     </div>
   </Dialog>
+{:else if question.kind === 'placement'}
+  <Dialog title="Change Pre/Post" onclose={cancel}>
+    <p class="warning">
+      <strong>Changing Pre/Post deletes the loop on the pedal.</strong> Putting the looper
+      {question.placement === 'pre' ? 'before' : 'after'} the effects empties it, and a loop in it cannot be brought
+      back. Presets and settings are not touched.
+    </p>
+    <p class="muted">
+      The editor cannot see whether the looper holds a loop, so it asks every time. The record and play volume do not
+      empty the looper.
+    </p>
+    <label class="check"><input type="checkbox" bind:checked={remember} /> Do not ask again until this page is reloaded</label>
+    <div class="actions">
+      <button class="btn" onclick={cancel}>Cancel</button>
+      <button class="btn primary" onclick={() => question.kind === 'placement' && question.answer({ remember })}>
+        Change to {question.placement === 'pre' ? 'Pre' : 'Post'} and empty the looper
+      </button>
+    </div>
+  </Dialog>
 {:else if question.kind === 'discard'}
   <Dialog title="Unsaved changes" onclose={cancel}>
     <p>
@@ -160,6 +184,18 @@
     display: block;
     font-weight: 600;
     margin-bottom: 4px;
+  }
+  label.check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 400;
+    margin: 12px 0 0;
+  }
+  label.check input {
+    width: 1.15rem;
+    height: 1.15rem;
+    margin: 0;
   }
   select {
     font-size: 1.05rem;

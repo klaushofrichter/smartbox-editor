@@ -21,7 +21,7 @@
 // - 11 4B copies a stored preset onto a user preset, name included, and answers with the acknowledgement only:
 //   no 12 1B 02 although the name directory changes, and the live buffer and the current preset stay (section 9);
 // - the looper (control changes 60, 62, 64-67): record on an empty looper, play ends a recording and plays, stop,
-//   delete, the two volumes and the placement (section 2);
+//   delete, the two volumes and the placement, a change of which empties the looper (section 2);
 // - drum rhythm and volume take effect with the drum editor open or closed and do not start the drums (section 2);
 // - global settings, drums, tuner and looper are never reported.
 //
@@ -750,7 +750,15 @@ export class SimulatedPedal {
     if (number === 64 && value === 127) return void (this.looper.state = 'empty');
     if (number === 65 && value <= 100) return void (this.looper.recordVolume = value);
     if (number === 66 && value <= 100) return void (this.looper.playVolume = value);
-    if (number === 67 && (value === 0 || value === 127)) return void (this.looper.placement = value === 127 ? 'pre' : 'post');
+    if (number === 67 && (value === 0 || value === 127)) {
+      // Verified with a stopped loop: Post changed to Pre left the looper empty (section 2); the volumes above do
+      // not. ASSUMPTION: a change of the placement empties the looper from every state, in both directions, and
+      // the placement it already has changes nothing.
+      const placement = value === 127 ? 'pre' : 'post';
+      if (placement !== this.looper.placement) this.looper.state = 'empty';
+      this.looper.placement = placement;
+      return undefined;
+    }
     if (number === 92) return void (this.drums.editorOpen = on);
     if (number === 93) return void (this.drums.playing = on);
     // Rhythm and volume take effect with the drum editor open or closed and do not start the drums (section 2).

@@ -193,13 +193,18 @@
     <BackupDialog onclose={() => (showBackups = false)} />
   {/if}
   {#if changes}
-    <Dialog title={comparing ? 'Stored preset and current sound' : 'Unsaved changes'} onclose={() => (changes = null)}>
+    <Dialog title={comparing ? 'Stored preset and current sound' : 'Unsaved changes'} outside onclose={() => (changes = null)}>
       {#if changes.length}
         <p>What differs between {label} as stored on the pedal and the sound now. Changes are live on the pedal but not stored until you save.</p>
         <DiffTable rows={changes} before="Stored" after="Now" caption="What differs between the stored preset and the current sound" />
       {:else}
         <p>The current sound equals {label} as stored on the pedal.</p>
       {/if}
+      <p class="muted" data-testid="pedal-mark-note">
+        This is the editor's comparison. The pedal's own mark (the * after the preset on its display) means that
+        something was written since the preset was selected, not that it differs: the pedal may still show its *
+        until the preset is selected again or saved.
+      </p>
       {#if editor.storable}
         <div class="actions">
           <button class="btn primary" onclick={() => { changes = null; editor.save(); }}>Save…</button>

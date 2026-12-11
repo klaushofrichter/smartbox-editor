@@ -368,8 +368,12 @@ describe('live edits', () => {
     expect([editor.looperRecordVolume, editor.looperPlayVolume]).toEqual([null, null]);
     await editor.setLooperRecordVolume(80);
     await editor.setLooperPlayVolume(90);
-    await editor.setLooperPlacement('pre');
+    const placing = editor.setLooperPlacement('pre');
+    (await question('placement')).answer({ remember: false });
+    expect(await placing).toBe(true);
+    expect(editor.looperEmptied).toBe(true);
     await editor.looperRecord();
+    expect(editor.looperEmptied).toBe(false);
     expect([editor.unreported.looper.lastSent, pedal.looper.state]).toEqual(['record', 'recording']);
     await editor.looperPlay();
     expect([editor.unreported.looper.lastSent, pedal.looper.state]).toEqual(['play', 'playing']);
@@ -513,7 +517,6 @@ describe('writes that overwrite stored data wait for the dialog', () => {
     const cancelled = editor.copy(50);
     const q = await question('copy');
     expect([q.source, q.label, q.name, q.unsaved, q.current]).toEqual([50, 'F01', demoName(50), false, 83]);
-    expect(q.names).toHaveLength(100);
     q.answer(null);
     expect(await cancelled).toBe(false);
     expect(persistentSent()).toEqual([]);
@@ -592,6 +595,45 @@ describe('writes that overwrite stored data wait for the dialog', () => {
     expect(persistentSent()).toEqual([]);
   });
 
+  // Seen on a pedal (11 December 2026): a stopped loop was gone after Post was changed to Pre (SB-038).
+  test('changing Pre/Post empties the looper: nothing is sent on cancel, the control change on yes, and "do not ask again" holds', async () => {
+    await editor.looperRecord();
+    await editor.looperPlay();
+    await editor.looperStop();
+    const cancelled = editor.setLooperPlacement('pre');
+    expect((await question('placement')).placement).toBe('pre');
+    (await question('placement')).answer(null);
+    expect(await cancelled).toBe(false);
+    expect(controlChanges()).toEqual(['60 127', '62 127', '62 0']);
+    expect([pedal.looper.state, pedal.looper.placement, editor.unreported.looper.placement, editor.looperEmptied]).toEqual(['stopped', 'post', null, false]);
+
+    // the volumes ask nothing and leave the loop
+    await editor.setLooperRecordVolume(80);
+    await editor.setLooperPlayVolume(70);
+    expect(editor.question).toBeNull();
+    expect(pedal.looper.state).toBe('stopped');
+
+    const placing = editor.setLooperPlacement('pre');
+    (await question('placement')).answer({ remember: false });
+    expect(await placing).toBe(true);
+    expect(controlChanges().slice(-1)).toEqual(['67 127']);
+    expect([pedal.looper.state, pedal.looper.placement, editor.unreported.looper.placement, editor.looperEmptied]).toEqual(['empty', 'pre', 'pre', true]);
+
+    // asked again the next time; with "do not ask again" the yes holds for the changes after it
+    await editor.looperRecord();
+    const again = editor.setLooperPlacement('post');
+    (await question('placement')).answer({ remember: true });
+    expect(await again).toBe(true);
+    expect(pedal.looper).toMatchObject({ state: 'empty', placement: 'post' });
+    expect(await editor.setLooperPlacement('pre')).toBe(true);
+    expect(editor.question).toBeNull();
+    expect(controlChanges().slice(-2)).toEqual(['67 0', '67 127']);
+    // it is this page's yes, not a stored one: an editor opened anew asks again
+    const fresh = new Editor();
+    expect((fresh as unknown as { placementYes: unknown }).placementYes).toBeNull();
+    expect(persistentSent()).toEqual([]);
+  });
+
   test('factory presets are neither saved nor renamed', async () => {
     await editor.select(60);
     expect(editor.storable).toBe(false);
@@ -634,7 +676,7 @@ describe('writes that overwrite stored data wait for the dialog', () => {
   });
 
   test('the confirm flag appears in the store only, after a question', () => {
-    const METHODS = ['async save()', 'async rename()', 'async copy(', 'async deleteLoop()', 'async writeSettings(', 'async restore('];
+    const METHODS = ['async save()', 'async rename()', 'async copy(', 'async deleteLoop()', 'async setLooperPlacement(', 'async writeSettings(', 'async restore('];
     const files: string[] = [];
     (function walk(dir: string) {
       for (const entry of readdirSync(dir)) {
@@ -656,8 +698,8 @@ describe('writes that overwrite stored data wait for the dialog', () => {
         expect(confirms, file).toEqual([]);
         continue;
       }
-      expect(confirms).toHaveLength(10);
-      // each of the six methods that carry the flag asks first and returns on "no" before it reaches the flag
+      expect(confirms).toHaveLength(11);
+      // each of the seven methods that carry the flag asks first and returns on "no" before it reaches the flag
       for (const method of METHODS) {
         const body = text.slice(text.indexOf(method), text.indexOf('\n  }\n', text.indexOf(method)));
         expect(body.indexOf('await this.ask<'), method).toBeGreaterThan(0);

@@ -102,6 +102,7 @@ test('looper', async ({ page }) => {
   await looper.getByRole('spinbutton', { name: 'Play volume' }).press('Enter');
   await expect(looper.getByRole('slider', { name: 'Play volume' })).toHaveValue('90');
   await looper.getByRole('button', { name: 'Post (after the effects)' }).click();
+  await page.getByRole('dialog', { name: 'Change Pre/Post' }).getByRole('button', { name: 'Change to Post and empty the looper' }).click();
   await looper.getByRole('button', { name: 'Record', exact: true }).click();
   await looper.getByRole('button', { name: 'Play', exact: true }).click();
   await expect(looper.getByTestId('looper-transport-state')).toHaveText('last sent: play');

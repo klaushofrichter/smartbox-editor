@@ -1,6 +1,11 @@
 <script lang="ts">
   // A modal dialog on the browser's own <dialog>: it keeps the keyboard focus inside, closes with Escape and gives
   // the focus back to the button that opened it.
+  //
+  // A click or tap on the dimmed area around it (SB-040) closes a dialog only when it says so with `outside`:
+  // one that holds nothing typed, staged or unsaved and asks nothing (About, Backups, the comparison with the
+  // stored preset). Every other dialog stays, so that a slip of the hand loses nothing and answers nothing; its
+  // Close and Cancel buttons and Escape work as ever.
   import { onMount, type Snippet } from 'svelte';
 
   let {
@@ -8,10 +13,28 @@
     onclose,
     wide = false,
     mustAnswer = false,
+    outside = false,
     children,
-  }: { title: string; onclose: () => void; wide?: boolean; /** No close button, no Escape: the content has the only ways out. */ mustAnswer?: boolean; children: Snippet } = $props();
+  }: {
+    title: string;
+    onclose: () => void;
+    wide?: boolean;
+    /** No close button, no Escape: the content has the only ways out. */
+    mustAnswer?: boolean;
+    /** A click on the dimmed area closes it: only for a dialog that holds nothing unsaved and asks nothing. */
+    outside?: boolean;
+    children: Snippet;
+  } = $props();
   const id = $derived(`dlg-${title.toLowerCase().replace(/\W+/g, '-')}`);
   let dialog: HTMLDialogElement | undefined = $state();
+  /** The press began on the dimmed area: a drag that starts inside (selecting text) and ends outside is no click on it. */
+  let pressedOutside = false;
+  /** On the dimmed area: aimed at the dialog itself, not its content, and outside its box (its scrollbar is inside). */
+  function onDimmedArea(e: MouseEvent) {
+    if (!dialog || e.target !== dialog) return false;
+    const box = dialog.getBoundingClientRect();
+    return e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+  }
 
   onMount(() => {
     const opener = document.activeElement;
@@ -32,7 +55,13 @@
     e.preventDefault();
     if (!mustAnswer) onclose();
   }}
-  onclick={(e) => !mustAnswer && e.target === dialog && onclose()}
+  data-outside={outside && !mustAnswer ? 'closes' : 'stays'}
+  onpointerdown={(e) => (pressedOutside = onDimmedArea(e))}
+  onclick={(e) => {
+    const clickedOutside = pressedOutside && onDimmedArea(e);
+    pressedOutside = false;
+    if (clickedOutside && outside && !mustAnswer) onclose();
+  }}
 >
   <div class="content">
     <header>

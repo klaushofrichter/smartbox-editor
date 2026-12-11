@@ -1,8 +1,12 @@
 // The page without a pedal, in every browser: the first visit, the note where WebMIDI is missing, the demo with the
 // simulated pedal inside the editor, the terms, and the phone's notice.
+import type { Page } from '@playwright/test';
 import { ACCEPTED_KEY, SHIPPED, TERMS_VERSION, currentPreset, expect, moduleButton, openDemo, presetButton, returning, shippedModule, test } from './helpers';
 
-test('the first visit explains what this is and asks for the terms', async ({ page, isMobile }) => {
+/** A click on the dimmed area beside a dialog; a tap where the device has a touch screen (the pixel and iphone projects). */
+const beside = (page: Page, hasTouch: boolean) => (hasTouch ? page.touchscreen.tap(3, 3) : page.mouse.click(3, 3));
+
+test('the first visit explains what this is and asks for the terms', async ({ page, isMobile, hasTouch }) => {
   await page.goto('./');
   if (isMobile) {
     await expect(page.getByText('Made for a computer')).toBeVisible();
@@ -13,10 +17,12 @@ test('the first visit explains what this is and asks for the terms', async ({ pa
   await expect(intro).toBeVisible();
   await expect(intro).toContainText('not a SONICAKE product');
   await expect(intro).toContainText('Verified on a pedal from Chrome on 11 December 2026');
-  await expect(intro).toContainText('Tried only against a simulated pedal so far: restoring presets (to a backup file or to factory), copying a preset, the looper controls');
+  await expect(intro).toContainText('Not tried on a pedal yet, only against a simulated one: restoring many presets in one run');
   await expect(intro.getByRole('link', { name: 'terms of use' })).toHaveAttribute('href', './terms.html');
   // it cannot be closed without an answer
   await expect(intro.getByRole('button', { name: 'Close' })).toHaveCount(0);
+  await beside(page, hasTouch);
+  await expect(intro).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(intro).toBeVisible();
   await intro.getByRole('button', { name: 'I understand, continue' }).click();
@@ -150,7 +156,7 @@ test('the demo: saving asks first and shows what changed', async ({ page, isMobi
   await expect(presetButton(page, 'P01')).toContainText('Mine');
 });
 
-test('the demo: a saved preset is reset to factory, after the plan, a backup and one question', async ({ page, isMobile }) => {
+test('the demo: a saved preset is reset to factory, after the plan, a backup and one question', async ({ page, isMobile, hasTouch }) => {
   await openDemo(page, isMobile);
   await page.getByRole('button', { name: 'Increase Preset volume' }).click();
   await page.getByRole('button', { name: 'Save preset' }).click();
@@ -162,7 +168,8 @@ test('the demo: a saved preset is reset to factory, after the plan, a backup and
   await page.getByRole('button', { name: 'Backups' }).click();
   await page.getByRole('dialog', { name: 'Backups' }).getByRole('button', { name: 'Reset user presets to factory…' }).click();
   const dialog = page.getByRole('dialog', { name: 'Reset user presets to factory' });
-  await expect(dialog.getByTestId('restore-hardware')).toContainText('tried only against a simulated pedal so far');
+  await expect(dialog.getByTestId('restore-hardware')).toContainText('Restoring single presets has been tried on a Smart Box');
+  await expect(dialog.getByTestId('restore-hardware')).toContainText('A run over many presets, and a preset with left-over values in slots its effects do not use, have been tried only against a simulated pedal so far.');
   await expect(dialog.getByTestId('restore-summary')).toHaveText('49 no change · 1 copy · 0 to rebuild', { timeout: 20_000 });
   await expect(dialog.locator('tbody tr').first()).toContainText('Copy from F01');
   const yes = dialog.getByRole('button', { name: 'Overwrite 1 preset on the pedal' });
@@ -172,6 +179,9 @@ test('the demo: a saved preset is reset to factory, after the plan, a backup and
   await yes.click();
   await expect(dialog.getByTestId('restore-outcome')).toContainText('Done. 1 preset: 1 identical.', { timeout: 20_000 });
   await expect(dialog).toContainText('P01, the preset that was current before, is selected again. It was restored');
+  // a result with a report that may not be saved yet does not go away on a click or tap beside it (SB-040)
+  await beside(page, hasTouch);
+  await expect(dialog.getByTestId('restore-outcome')).toBeVisible();
   const [report] = await Promise.all([page.waitForEvent('download'), dialog.getByRole('button', { name: 'Save the report' }).click()]);
   expect(report.suggestedFilename()).toMatch(/^smartbox-restore-report-/);
   await dialog.locator('.actions').getByRole('button', { name: 'Close' }).click();
@@ -180,17 +190,111 @@ test('the demo: a saved preset is reset to factory, after the plan, a backup and
   await expect(page.getByRole('slider', { name: 'Preset volume' })).toHaveValue('60');
 });
 
+// SB-040: Klaus was surprised when the settings panel closed on a click on the dimmed area around it.
+test('a click or tap beside a dialog closes only one that holds nothing unsaved and asks nothing', async ({ page, isMobile, hasTouch }) => {
+  await openDemo(page, isMobile);
+  const dialog = (name: string) => page.getByRole('dialog', { name });
+  const stays = async (name: string) => {
+    await expect(dialog(name)).toBeVisible();
+    await expect(dialog(name)).toHaveAttribute('data-outside', 'stays');
+    await beside(page, hasTouch);
+    await expect(dialog(name)).toBeVisible();
+  };
+  const closes = async (name: string) => {
+    await expect(dialog(name)).toBeVisible();
+    await expect(dialog(name)).toHaveAttribute('data-outside', 'closes');
+    await beside(page, hasTouch);
+    await expect(dialog(name)).toBeHidden();
+  };
+
+  // nothing typed, staged or unsaved, and no question: About, Backups, the comparison with the stored preset
+  await page.getByRole('button', { name: 'About, hardware status and terms of use' }).click();
+  await closes('Smart Box Editor');
+  await page.getByRole('button', { name: 'Compare with the stored preset' }).click();
+  await expect(dialog('Stored preset and current sound')).toContainText('The current sound equals P01 as stored on the pedal.');
+  await closes('Stored preset and current sound');
+  await page.getByRole('button', { name: 'Backups' }).click();
+  await closes('Backups');
+  // …but not while Backups reads the pedal: closing would stop the backup
+  await page.getByRole('button', { name: 'Backups' }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    (async () => {
+      await dialog('Backups').getByRole('button', { name: 'Back up the pedal now' }).click();
+      await expect(dialog('Backups').getByRole('progressbar')).toBeVisible();
+      await stays('Backups');
+    })(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/^smartbox-backup-/);
+  await expect(dialog('Backups')).toContainText('with 100 presets');
+  await closes('Backups');
+
+  // the settings panel, with nothing staged and with a change staged; its question
+  await page.getByRole('button', { name: 'Pedal settings' }).click();
+  await stays('Pedal settings');
+  await dialog('Pedal settings').getByLabel('USB records').selectOption({ label: 'Dry signal' });
+  await stays('Pedal settings');
+  await expect(dialog('Pedal settings')).toContainText('not written yet');
+  await dialog('Pedal settings').getByRole('button', { name: 'Write 1 change to the pedal…' }).click();
+  await stays('Write settings to the pedal');
+  await page.keyboard.press('Escape'); // Escape still leaves the question…
+  await expect(dialog('Write settings to the pedal')).toBeHidden();
+  await expect(dialog('Pedal settings')).toContainText('not written yet'); // …and the staged change is still there
+  await dialog('Pedal settings').getByRole('button', { name: 'Close' }).click(); // and the close button the panel
+  await expect(dialog('Pedal settings')).toBeHidden();
+
+  // tuner, looper and drums (typed numbers), and its two questions
+  await page.getByRole('button', { name: 'Tuner, looper and drums' }).click();
+  await dialog('Tuner, looper and drums').getByRole('spinbutton', { name: 'Record volume' }).fill('42');
+  await stays('Tuner, looper and drums');
+  await expect(dialog('Tuner, looper and drums').getByRole('spinbutton', { name: 'Record volume' })).toHaveValue('42');
+  await dialog('Tuner, looper and drums').getByRole('button', { name: 'Delete the loop…' }).click();
+  await stays('Delete the loop');
+  await dialog('Delete the loop').getByRole('button', { name: 'Cancel' }).click();
+  await dialog('Tuner, looper and drums').getByRole('button', { name: 'Pre (before the effects)' }).click();
+  await stays('Change Pre/Post');
+  await dialog('Change Pre/Post').getByRole('button', { name: 'Cancel' }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog('Tuner, looper and drums')).toBeHidden();
+
+  // copy, save (with a typed name), rename, and the question before unsaved changes are left
+  await page.getByRole('button', { name: 'Copy F02 to…' }).click();
+  await stays('Copy F02 to…');
+  await dialog('Copy F02 to…').getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Increase Preset volume' }).click();
+  await page.getByRole('button', { name: 'Save preset' }).click();
+  await dialog('Save P01').getByLabel('Name on the pedal').fill('Mine');
+  await stays('Save P01');
+  await expect(dialog('Save P01').getByLabel('Name on the pedal')).toHaveValue('Mine');
+  await dialog('Save P01').getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Rename preset' }).click();
+  await stays('Rename P01');
+  await dialog('Rename P01').getByRole('button', { name: 'Cancel' }).click();
+  await presetButton(page, 'P02').click();
+  await stays('Unsaved changes');
+  await dialog('Unsaved changes').getByRole('button', { name: 'Cancel' }).click();
+  await expect(currentPreset(page)).toContainText('P01');
+
+  // a restore: its plan (the result is in the reset test above)
+  await page.getByRole('button', { name: 'Backups' }).click();
+  await dialog('Backups').getByRole('button', { name: 'Reset user presets to factory…' }).click();
+  await dialog('Unsaved changes').getByRole('button', { name: 'Discard and go on' }).click();
+  await expect(dialog('Reset user presets to factory').getByTestId('restore-summary')).toBeVisible({ timeout: 20_000 });
+  await stays('Reset user presets to factory');
+  await dialog('Reset user presets to factory').getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog('Reset user presets to factory')).toBeHidden();
+  await closes('Backups');
+});
+
 test('about: version, hardware status, catalogue and thanks', async ({ page, isMobile }) => {
   await openDemo(page, isMobile);
   await page.getByRole('button', { name: 'About, hardware status and terms of use' }).click();
   const about = page.getByRole('dialog', { name: 'Smart Box Editor' });
   await expect(about.getByTestId('app-version')).toHaveText('development build');
-  await expect(about.getByTestId('hardware-summary')).toContainText('firmware V1.0.5, editor versions 2026.12.10.2 to 2026.12.11.3');
+  await expect(about.getByTestId('hardware-summary')).toContainText('firmware V1.0.5, editor versions 2026.12.10.2 to 2026.12.11.4');
   await expect(about.getByTestId('hardware-summary')).toContainText('the pedal can stop answering after a replug until it is switched off and on (seen once in two)');
   await expect(about.getByRole('row', { name: /Writing from the browser: live changes/ })).toContainText('Verified on a pedal');
   await expect(about.getByRole('row', { name: /Writing from the browser: save and rename/ })).toContainText('Verified on a pedal');
-  await expect(about.getByRole('row', { name: /Copying a preset/ })).toContainText('Simulator only');
-  await expect(about.getByRole('row', { name: /Looper: record/ })).toContainText('Simulator only');
   // the second run on a pedal (SB-024)
   for (const verified of [/Global settings from the editor/, /Backups from the editor/, /^Chain order/, /^Connecting by itself/, /Unplugging and plugging in again/, /Asking before unsaved changes are left/, /^Following the pedal/]) {
     await expect(about.getByRole('row', { name: verified })).toContainText('Verified on a pedal');
@@ -199,7 +303,12 @@ test('about: version, hardware status, catalogue and thanks', async ({ page, isM
   for (const verified of [/^Footswitch assignment/, /^Drum rhythm and volume/]) {
     await expect(about.getByRole('row', { name: verified })).toContainText('Verified on a pedal');
   }
-  for (const simulated of [/The unsaved-changes button/, /^Restoring presets/, /^Reading the settings again/]) {
+  // the looper, copy, settings and restore runs (SB-042)
+  for (const verified of [/^Copying a preset/, /^Looper: record/, /^Restoring presets/, /^Reading the settings again/, /^The pedal’s own unsaved mark/]) {
+    await expect(about.getByRole('row', { name: verified })).toContainText('Verified on a pedal');
+  }
+  await expect(about.getByRole('row', { name: /^Restoring presets/ })).toContainText('Not tried on a pedal, only against the simulated one: a run over many presets');
+  for (const simulated of [/The unsaved-changes button/]) {
     await expect(about.getByRole('row', { name: simulated })).toContainText('Simulator only');
   }
   await expect(about.getByRole('row', { name: /Unplugging and plugging in again/ })).toContainText('seen once in two');

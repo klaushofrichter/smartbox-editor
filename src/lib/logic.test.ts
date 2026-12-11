@@ -248,11 +248,13 @@ describe('small things the pages show', () => {
   });
 
   test('hardware status says what is verified on a pedal and what is simulator only', () => {
-    // the three runs of the editor on a pedal (SB-017, SB-024, SB-036): when, with what, and what is still simulator only
-    expect(HARDWARE_SUMMARY).toMatch(/Verified on a pedal from Chrome on 11 December 2026 \(firmware V1\.0\.5, editor versions 2026\.12\.10\.2 to 2026\.12\.11\.3\)/);
+    // the runs of the editor on a pedal (SB-017, SB-024, SB-036, SB-042): when, with what, and what is still simulator only
+    expect(HARDWARE_SUMMARY).toMatch(/Verified on a pedal from Chrome on 11 December 2026 \(firmware V1\.0\.5, editor versions 2026\.12\.10\.2 to 2026\.12\.11\.4\)/);
     expect(HARDWARE_SUMMARY).toMatch(/save and rename/);
     expect(HARDWARE_SUMMARY).toMatch(/the pedal can stop answering after a replug until it is switched off and on \(seen once in two\)/);
-    expect(HARDWARE_SUMMARY).toMatch(/Tried only against a simulated pedal so far: restoring presets \(to a backup file or to factory\), copying a preset, the looper controls, reading the settings again after a change made by hand, and the three states of the unsaved-changes button/);
+    expect(HARDWARE_SUMMARY).toMatch(/copying a preset, restoring a single preset \(by a copy, by a rebuild, and as a reset to factory\)/);
+    expect(HARDWARE_SUMMARY).toMatch(/the looper \(screen, record, play, stop, delete, volumes, Pre\/Post\)/);
+    expect(HARDWARE_SUMMARY).toMatch(/Not tried on a pedal yet, only against a simulated one: restoring many presets in one run, rebuilding a preset with left-over values in slots its effects do not use, copying onto the current preset or from a user preset, reading the settings again when the window gets the focus back, a late acknowledgement of a save or copy, and the three states of the unsaved-changes button/);
     const status = (what: string) => HARDWARE_STATUS.find((r) => r.what === what)?.status;
     const note = (what: string) => HARDWARE_STATUS.find((r) => r.what === what)!.note;
     for (const what of [
@@ -263,12 +265,23 @@ describe('small things the pages show', () => {
       'Asking before unsaved changes are left', 'What the pedal never reports',
       // moved by the third run
       'Drum rhythm and volume', 'Footswitch assignment',
+      // moved by the looper, copy, settings and restore runs (SB-042)
+      'Looper: record, play, stop, delete, volumes, Pre/Post', 'Copying a preset', 'Restoring presets (to a backup file, or to factory)',
+      'Reading the settings again after a change by hand', 'The pedal’s own unsaved mark',
     ]) {
       expect(status(what), what).toBe('pedal');
     }
-    for (const what of ['Looper: record, play, stop, delete, volumes, Pre/Post', 'Copying a preset', 'Restoring presets (to a backup file, or to factory)', 'Reading the settings again after a change by hand', 'The unsaved-changes button’s three states']) {
+    for (const what of ['The unsaved-changes button’s three states']) {
       expect(status(what), what).toBe('simulator');
     }
+    // what a row that moved still has not seen on a pedal stays said in its note
+    expect(note('Restoring presets (to a backup file, or to factory)')).toMatch(/Not tried on a pedal, only against the simulated one: a run over many presets, a preset with left-over values/);
+    expect(note('Copying a preset')).toMatch(/onto the current preset, and with a user preset as the source, have not been tried on a pedal at all/);
+    expect(note('Reading the settings again after a change by hand')).toMatch(/focus back: that is tested only against the simulated pedal/);
+    expect(note('Looper: record, play, stop, delete, volumes, Pre/Post')).toMatch(/Changing Pre\/Post empties the looper/);
+    expect(note('Drum rhythm and volume')).toMatch(/These ten are all the pedal has on firmware V1\.0\.5/);
+    expect(HARDWARE_SUMMARY).toMatch(/Firmware V1\.0\.6 was not run on a pedal; its firmware file holds the same factory presets, effects and names as V1\.0\.5\.$/);
+    expect(HARDWARE_STATUS.map((r) => r.note).join(' ')).not.toMatch(/more rhythms/);
     expect(note('Following the pedal')).toMatch(/parameter knob turned by hand/);
     expect(note('Following the pedal')).not.toMatch(/has not been tried/);
     expect(note('Unplugging and plugging in again')).toMatch(/It works, but the pedal can stop answering after a replug until it is switched off and on \(seen once in two\)/);

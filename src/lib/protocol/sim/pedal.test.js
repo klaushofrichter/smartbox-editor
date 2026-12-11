@@ -488,6 +488,21 @@ test('the looper: volumes 0 to 100 and the placement, silently; other values are
   assert.equal(pedal.looper.state, 'playing');
 });
 
+test('the looper: a change of the placement empties it, the volumes and the same placement again do not', async () => {
+  const { hex, pedal } = bench();
+  for (const state of ['stopped', 'playing', 'recording']) {
+    for (const [message, placement] of [['B0 43 7F', 'pre'], ['B0 43 00', 'post']]) {
+      pedal.hand.setLooperState({ state });
+      // as on the pedal: record volume, play volume and the placement it already has leave the loop
+      for (const same of ['B0 41 50', 'B0 42 46', placement === 'pre' ? 'B0 43 00' : 'B0 43 7F']) assert.deepEqual(await hex(same), []);
+      assert.equal(pedal.looper.state, state, `${state}, before ${placement}`);
+      assert.deepEqual(await hex(message), []);
+      assert.deepEqual([pedal.looper.state, pedal.looper.placement], ['empty', placement], `${state} to ${placement}`);
+    }
+  }
+  assert.deepEqual(pedal.rejected, []);
+});
+
 test('opening the port on a fresh MIDI server brings 14 08 01 after 0.3 s', async () => {
   const { pedal, frames, clock } = bench();
   pedal.open();
