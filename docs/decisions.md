@@ -232,6 +232,14 @@ that acts on them.
   the drum editor showed when it was opened, and neither started the drums (specification section 2). Turning the
   master volume on the pedal by hand sends no report either, so the settings panel's "read again" stays the way to
   see it.
+- **SB-023 · 2026-12-11 · Klaus** — The factory backup generator is part of this repository, without any
+  third-party data. `tools/factory-backup/` is a command-line tool that rebuilds the 100 presets of a new pedal as
+  a backup file in the editor's format, from the vendor's firmware file and the vendor's app, both of which the
+  user gets from the vendor. The repository holds the code that knows where in those files to look, a description
+  of that layout, and tests that build made-up files. It holds no firmware, no app data and no output: the result
+  contains the vendor's presets and preset names and stays on the user's computer (SB-003 unchanged). The tool
+  refuses to write when firmware and app disagree or a preset does not fit the effects it uses. It never talks to
+  a pedal, and it does not change that restoring a backup is not in the app.
 - **SB-024 · 2026-12-11 · Claude** — Hardware status after the second run of the editor on a pedal (11 December
   2026, firmware V1.0.5, editor version 2026.12.11.1 in Chrome on a Mac; the research repository's test plan and its
   specification, sections 4.1 and 6).

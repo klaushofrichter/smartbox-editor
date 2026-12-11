@@ -49,6 +49,8 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
   copy. Do not edit it: `node scripts/sync-catalog.mjs <checkout>`; `npm test` fails when it differs from
   `public-catalog.synced.json`. Its source's copyright notice and licence text stay in `THIRD-PARTY-NOTICES.md`,
   the About panel and the README.
+- `tools/factory-backup/` (SB-023) reads the vendor's firmware file and app on the user's computer. Neither they,
+  nor anything read from them, nor the tool's output belong in this repository; its tests use made-up files.
 - The demo catalogue is invented and marked so. It is for the tests and is never used with a real pedal (SB-004).
 - No model identifiers anywhere in the repository; the two trailer lines of a commit are the only exception.
 
@@ -67,7 +69,7 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
 
 ```sh
 npm ci
-npm test              # vitest (store, connecting, catalogue, diff, backups, log) and the library's own tests (node --test)
+npm test              # vitest (store, connecting, catalogue, diff, backups, log), the library's own tests and the tools' (node --test)
 npm run check         # svelte-check with TypeScript 7
 npm run build
 npm run e2e           # Playwright: chromium (all flows, simulated pedal behind WebMIDI), pixel, iphone, firefox

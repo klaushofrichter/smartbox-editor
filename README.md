@@ -96,6 +96,13 @@ app (`src/lib/catalog/public-catalog.json`; the numbers of effects and parameter
 - Should no catalogue load, a pedal is shown with effect numbers and raw values; effects and parameters cannot be
   changed then, while switches, chain, volume, tempo, presets, settings and backups work.
 
+### The factory presets as a backup file
+
+`tools/factory-backup/` is a command-line tool that rebuilds the 100 presets of a new pedal as a backup file, from
+the vendor's firmware file and the vendor's app on your computer, without a pedal. Open the file in **Backups** to
+see which of your presets differ from the factory state. Neither the firmware, the app nor the result is part of
+this repository. See [its README](tools/factory-backup/README.md).
+
 ## Browser support
 
 - **Chrome or Edge on a computer** (Windows, macOS, Linux): the page talks to the pedal over
