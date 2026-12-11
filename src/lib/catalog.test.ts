@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  DEMO_CATALOG, PUBLIC_CATALOG, USER_CATALOG_KEY, catalogCounts, chooseCatalog, clearUserCatalog, formatValue, indexOf, loadPublicCatalog,
+  DEMO_CATALOG, USER_CATALOG_KEY, acceptShipped, catalogCounts, chooseCatalog, clearUserCatalog, formatValue, indexOf, paramName,
   loadUserCatalog, saveUserCatalog, snap, validateCatalog, type CatalogFile,
 } from './catalog';
 import { MODULES } from './protocol/index.js';
@@ -53,6 +53,18 @@ describe('checking a catalogue', () => {
     broken((c) => c.modules[0].effects.push(c.modules[0].effects[0]), /twice/);
     broken((c) => (c.modules[0].effects[0].name = ''), /has no name/);
     broken((c) => (c.attribution = { text: '' }), /attribution/);
+    broken((c) => (c.modules[1].effects[0].params[0].name = ''), /has no name/);
+    broken((c) => (c.noteDivisions = { values: ['1/4'] }), /noteDivisions needs 11 values/);
+  });
+
+  test('a parameter known by number only is accepted and called by its number', () => {
+    const c = copy();
+    const p = c.modules[1].effects[0].params[0];
+    p.name = null;
+    p.step = null;
+    expect(validateCatalog(c)).toBe(c);
+    expect(paramName(p)).toBe('Parameter 0');
+    expect(paramName(c.modules[1].effects[0].params[1])).toBe('Level');
   });
 
   test('keeps fields it does not know', () => {
@@ -64,38 +76,36 @@ describe('checking a catalogue', () => {
 });
 
 describe('which catalogue is used', () => {
-  test('this repository ships no public catalogue yet', () => {
-    expect(PUBLIC_CATALOG).toEqual({ catalog: null, problem: '' });
-  });
+  const none = async () => null;
+  const shipped = (c: CatalogFile | null) => async () => c;
 
-  test('a real pedal never gets the invented catalogue', () => {
-    expect(chooseCatalog('usb', null, null)).toEqual({ catalog: null, origin: 'none' });
-    expect(chooseCatalog('simulated', null, null)).toEqual({ catalog: DEMO_CATALOG, origin: 'demo' });
+  test('a real pedal never gets the invented catalogue', async () => {
+    expect(await chooseCatalog('usb', none, null)).toEqual({ catalog: null, origin: 'none' });
+    expect(await chooseCatalog('simulated', none, null)).toEqual({ catalog: DEMO_CATALOG, origin: 'demo' });
     // not even when someone loads the demo's file as their own
-    expect(chooseCatalog('usb', copy(), null)).toEqual({ catalog: null, origin: 'none' });
-    expect(chooseCatalog('simulated', copy(), null).origin).toBe('user');
+    expect(await chooseCatalog('usb', none, copy())).toEqual({ catalog: null, origin: 'none' });
+    expect((await chooseCatalog('simulated', none, copy())).origin).toBe('user');
   });
 
-  test('dropping public-catalog.json in is all it takes', () => {
-    const shipped = loadPublicCatalog({ './catalog/public-catalog.json': real() });
-    expect(shipped.problem).toBe('');
-    expect(shipped.catalog?.attribution?.sources?.[0].license).toBe('MIT');
-    expect(chooseCatalog('usb', null, shipped.catalog).origin).toBe('public');
-    expect(chooseCatalog('simulated', null, shipped.catalog).origin).toBe('public');
+  test('the shipped catalogue is used for a pedal and for the demo', async () => {
+    const file = acceptShipped(real(), 'notices');
+    expect(file).toMatchObject({ problem: '', notices: 'notices' });
+    expect((await chooseCatalog('usb', shipped(file.catalog), null)).origin).toBe('public');
+    expect((await chooseCatalog('simulated', shipped(file.catalog), null)).origin).toBe('public');
   });
 
   test('a shipped file that is broken or invented is not used, and says why', () => {
-    expect(loadPublicCatalog({ x: { format: 1 } })).toMatchObject({ catalog: null, problem: expect.stringMatching(/not accepted/) });
-    expect(loadPublicCatalog({ x: copy() })).toMatchObject({ catalog: null, problem: expect.stringMatching(/invented/) });
+    expect(acceptShipped({ format: 1 })).toMatchObject({ catalog: null, problem: expect.stringMatching(/not accepted/) });
+    expect(acceptShipped(copy())).toMatchObject({ catalog: null, problem: expect.stringMatching(/invented/) });
   });
 
-  test("the visitor's own file comes first, is kept in the browser and can be removed", () => {
+  test("the visitor's own file comes first, is kept in the browser and can be removed", async () => {
     const store = memory();
     expect(loadUserCatalog(store)).toBeNull();
     const mine = saveUserCatalog(JSON.stringify(real()), store);
     expect(store.data.has(USER_CATALOG_KEY)).toBe(true);
     expect(loadUserCatalog(store)).toEqual(mine);
-    expect(chooseCatalog('usb', loadUserCatalog(store), real()).origin).toBe('user');
+    expect((await chooseCatalog('usb', shipped(real()), loadUserCatalog(store))).origin).toBe('user'); // it overrides the shipped one
     clearUserCatalog(store);
     expect(loadUserCatalog(store)).toBeNull();
   });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import AboutDialog, { termsAccepted } from './components/AboutDialog.svelte';
+  import AboutDialog, { firstInSession, termsAccepted } from './components/AboutDialog.svelte';
   import ActivityPanel from './components/ActivityPanel.svelte';
   import BackupDialog from './components/BackupDialog.svelte';
   import DesktopOnly, { isPhone } from './components/DesktopOnly.svelte';
@@ -36,8 +36,20 @@
   onMount(() => {
     const chosen = document.documentElement.dataset.theme;
     theme = chosen === 'light' || chosen === 'dark' ? chosen : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-    if (!phone && demoAsked()) editor.connect('simulated');
+    if (!phone) start();
   });
+
+  /**
+   * What the page does when it opens (and when the demo is left), as ge150pro-editor does: the demo if it was asked
+   * for; else connect to the pedal when the browser already allows it and the pedal is there. With no pedal at the
+   * start of a browser session, the About panel says what this is and what to do (the first-visit panel, when it
+   * shows, counts as that).
+   */
+  async function start() {
+    if (demoAsked()) return void editor.connect('simulated');
+    const connected = support === 'ok' && (await editor.start());
+    if (!connected && editor.status === 'idle' && firstInSession() && !showAbout) openAbout();
+  }
 
   function toggleTheme() {
     theme = theme === 'dark' ? 'light' : 'dark';
@@ -70,6 +82,7 @@
   async function leave() {
     await editor.disconnect();
     setDemoAddress(false);
+    await start();
   }
 
   async function review() {
@@ -83,7 +96,9 @@
   });
 
   const demo = $derived(editor.kind === 'simulated');
-  const connected = $derived(editor.status === 'ready' || editor.status === 'stopped');
+  const online = $derived(editor.status === 'ready' || editor.status === 'stopped');
+  /** The editor shows a pedal: one that is connected, or what was read from one before it was unplugged. */
+  const connected = $derived(online || editor.status === 'unplugged');
   const label = $derived(editor.current === null ? '' : presetLabel(editor.current));
   const name = $derived(editor.current === null ? '' : editor.presetName(editor.current));
   const blocks = $derived(editor.live ? chainBlocks(editor.live.chain) : null);
@@ -120,16 +135,16 @@
 
     <span class="grow"></span>
     {#if demo}
-      <span class="chip" title="A simulated pedal with made-up presets and effects; nothing is sent to a real pedal">Demo</span>
+      <span class="chip" title="A simulated pedal with made-up presets; nothing is sent to a real pedal">Demo</span>
       <button class="btn" onclick={leave}>Leave the demo</button>
     {:else if editor.status === 'connecting'}
       <span class="muted" role="status">{editor.connectingNote || 'Connecting…'}</span>
-    {:else if connected}
+    {:else if online}
       <span class="chip" title={editor.deviceName}>USB</span>
-      <button class="btn" onclick={() => editor.disconnect()}>Disconnect</button>
+      <button class="btn" onclick={() => editor.disconnectByUser()}>Disconnect</button>
     {:else}
-      <button class="btn" onclick={tryDemo}>Try without a pedal</button>
-      {#if support === 'ok'}<button class="btn primary" onclick={() => editor.connect('usb')}>Connect pedal</button>{/if}
+      <button class="btn" onclick={tryDemo}>Try the demo</button>
+      {#if support === 'ok'}<button class="btn primary" onclick={() => editor.connect('usb')}>Connect device</button>{/if}
     {/if}
     <button class="box icon" aria-label="Tuner, looper and drums" title="Tuner, looper and drums" onclick={() => (showTools = true)}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 12l4-5M8 20h8" /></svg>
@@ -200,6 +215,16 @@
       <button class="btn" onclick={() => editor.reconnect()}>Reconnect</button>
     </div>
   {/if}
+  {#if editor.status === 'unplugged'}
+    <div class="banner-box calm" role="alert" data-testid="unplugged">
+      <div>
+        The pedal is not connected. The presets shown are from the last connection and may not match the pedal; nothing
+        can be changed until it is connected again.
+        {#if editor.returningSoon}The pedal is back: connecting again in a few seconds.{/if}
+      </div>
+      <button class="btn" onclick={() => editor.connect('usb')}>Connect device</button>
+    </div>
+  {/if}
   {#if editor.foreign}
     <div class="banner-box info" role="status">
       <div>
@@ -217,7 +242,7 @@
     </div>
   {/if}
   {#if demo}
-    <p class="demo-note">Demo: a simulated pedal with made-up presets and effects. Nothing is sent to a real pedal.</p>
+    <p class="demo-note">Demo: a simulated pedal with made-up presets{editor.catalogOrigin === 'demo' ? ' and effects' : ''}. Nothing is sent to a real pedal.</p>
   {/if}
 
   {#if showActivity}
@@ -254,12 +279,12 @@
             <ol>
               <li>Connect the pedal to this computer by USB and switch it on.</li>
               <li>Close other programs that use the pedal: only one editor at a time.</li>
-              <li>Choose <strong>Connect pedal</strong> and allow MIDI devices when the browser asks.</li>
+              <li>Choose <strong>Connect device</strong> and allow MIDI devices when the browser asks. The page connects by itself afterwards.</li>
             </ol>
             <p class="muted">Connecting reads the current preset, the settings and the preset names. Nothing is changed until you change it.</p>
             <div class="start-actions">
-              <button class="btn primary" onclick={() => editor.connect('usb')}>Connect pedal</button>
-              <button class="btn" onclick={tryDemo}>Try without a pedal</button>
+              <button class="btn primary" onclick={() => editor.connect('usb')}>Connect device</button>
+              <button class="btn" onclick={tryDemo}>Try the demo</button>
             </div>
           {:else}
             <p class="unsupported" data-testid="unsupported">
@@ -272,7 +297,7 @@
               Open this page in <strong>Chrome or Edge on a computer</strong> to use a pedal. The demo works here.
             </p>
             <div class="start-actions">
-              <button class="btn primary" onclick={tryDemo}>Try without a pedal</button>
+              <button class="btn primary" onclick={tryDemo}>Try the demo</button>
             </div>
           {/if}
           <p class="muted small">Hardware status: {HARDWARE_SUMMARY}</p>
@@ -329,7 +354,7 @@
           <ModulePanel module={editor.selectedModule} />
         {/if}
         {#if editor.kind === 'usb' && !editor.catalog}
-          <p class="muted small">No effect catalogue is loaded: effects and parameters are shown as numbers and cannot be changed. See About → Effect catalogue.</p>
+          <p class="muted small">No effect catalogue could be loaded: effects and parameters are shown as numbers and cannot be changed. See About → Effect catalogue.</p>
         {/if}
       {/if}
     </main>

@@ -3,7 +3,7 @@
 // comparing a backup with the pedal.
 import { CLONE_MODULE, MODULES } from './protocol/index.js';
 import type { Preset } from './protocol/messages.js';
-import { divisionName, formatValue, type CatalogIndex } from './catalog';
+import { divisionName, formatValue, paramLabel, type CatalogIndex } from './catalog';
 
 export interface DiffRow {
   /** "Preset", a module name, or "Footswitch". */
@@ -42,8 +42,8 @@ export function presetDiff(before: Preset, after: Preset, catalog: CatalogIndex 
         const [x, y] = [va[p.id] ?? 0, vb[p.id] ?? 0];
         if (same(x, y)) continue;
         // while Sync is on, a Time or Rate value is a note division
-        const show = (values: number[], v: number) => (p.sync != null && values[p.sync] === 1 ? divisionName(v) : formatValue(p, v));
-        rows.push({ section, setting: p.name, before: show(va, x), after: show(vb, y) });
+        const show = (values: number[], v: number) => (p.sync != null && values[p.sync] === 1 ? divisionName(v, catalog?.catalog ?? null) : formatValue(p, v));
+        rows.push({ section, setting: paramLabel(fa, p), before: show(va, x), after: show(vb, y) });
       }
     } else {
       va.forEach((x, k) => {

@@ -4,7 +4,7 @@ import { BACKUP_FORMAT, backupFilename, compareBackup, makeBackup, parseBackup, 
 import { DEMO_CATALOG, indexOf } from './catalog';
 import { canMove, chainBlocks, moveModule } from './chain';
 import { createDemoState, demoName } from './demo';
-import { midiSupport } from './device';
+import { midiPermission, midiSupport, watchPedal } from './device';
 import { presetDiff, sameSound } from './diff';
 import { HARDWARE_STATUS, HARDWARE_SUMMARY } from './hardware';
 import { TrafficDecoder, describeHostMessage } from './log';
@@ -202,6 +202,48 @@ describe('small things the pages show', () => {
     expect(settingText(SETTING_CONTROLS[2], -3)).toBe('-3 dB');
     expect(settingText(targetControls(0)[0], 5)).toBe('FX2');
   });
+  test('whether MIDI is already allowed: only a clear yes counts', async () => {
+    const asked: unknown[] = [];
+    const nav = (state: unknown) => ({ permissions: { query: async (d: unknown) => (asked.push(d), { state: state as string }) } });
+    expect(await midiPermission(nav('granted'))).toBe('granted');
+    expect(asked).toEqual([{ name: 'midi', sysex: true }]);
+    expect(await midiPermission(nav('prompt'))).toBe('prompt');
+    expect(await midiPermission(nav('denied'))).toBe('denied');
+    expect(await midiPermission(nav(undefined))).toBe('unknown');
+    expect(await midiPermission({})).toBe('unknown'); // no Permissions API
+    expect(await midiPermission(undefined)).toBe('unknown');
+    // a browser that does not know the name "midi" throws
+    expect(await midiPermission({ permissions: { query: async () => { throw new TypeError("'midi' is not a valid value"); } } })).toBe('unknown');
+  });
+
+  test('watching the ports: the pedal counts as there when its input and its output are, and only changes are reported', async () => {
+    const port = (name: string, state = 'connected') => ({ name, state, addEventListener: () => {}, removeEventListener: () => {} });
+    const input = port('Smart Box', 'disconnected');
+    const output = { ...port('Smart Box', 'disconnected'), send: () => {} };
+    const listeners = new Set<() => void>();
+    const access = {
+      inputs: new Map([['a', input], ['k', port('Some Keyboard')]]),
+      outputs: new Map([['b', output]]),
+      addEventListener: (_: string, l: () => void) => void listeners.add(l),
+      removeEventListener: (_: string, l: () => void) => void listeners.delete(l),
+    };
+    const seen: boolean[] = [];
+    const watch = await watchPedal((present) => seen.push(present), { requestMIDIAccess: async () => access });
+    expect(watch.present()).toBe(false);
+    const fire = () => listeners.forEach((l) => l());
+    input.state = 'connected';
+    fire(); // the output is not there yet
+    output.state = 'connected';
+    fire();
+    fire(); // some other device changed
+    expect(seen).toEqual([true]);
+    input.state = 'disconnected';
+    fire();
+    expect(seen).toEqual([true, false]);
+    watch.stop();
+    expect(listeners.size).toBe(0);
+  });
+
   test('hardware status says what is verified on a pedal and what is simulator only', () => {
     expect(HARDWARE_SUMMARY).toMatch(/Receiving in Chrome: verified/);
     expect(HARDWARE_SUMMARY).toMatch(/the four reads .* verified on a pedal/);

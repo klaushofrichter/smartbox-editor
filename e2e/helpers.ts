@@ -10,6 +10,19 @@ const terms = readFileSync('TERMS.md', 'utf8');
 export const TERMS_VERSION = /Version (\d{4}-\d{2}-\d{2})/.exec(terms)![1];
 export const ACCEPTED_KEY = 'smartbox-editor.terms-accepted';
 export const CATALOG_KEY = 'smartbox-editor.catalog';
+/** sessionStorage: the About panel was already shown in this browser session. */
+export const INFO_SHOWN_KEY = 'smartbox-editor.info-shown';
+
+/** The catalogue shipped with the app, as the tests read it from its file. */
+export const SHIPPED = JSON.parse(readFileSync('src/lib/catalog/public-catalog.json', 'utf8')) as {
+  counts: Record<string, number>;
+  noteDivisions: { values: string[] };
+  sources: Record<string, Record<string, string>>;
+  modules: { id: number; name: string; effects: { id: number; name: string; params: { id: number; name: string; kind: string; min: number; max: number; default: number; sync: number | null; options?: string[]; unit?: string }[] }[] }[];
+};
+export const shippedModule = (name: string) => SHIPPED.modules.find((m) => m.name === name)!;
+/** The four reads of a connection: the live buffer between two reads of the current preset, then settings and names. */
+export const READS = ['12 43', '12 41', '12 43', '12 10', '12 40'];
 
 /** The demo's invented catalogue as a visitor's own file would be: not marked as invented, so a "real" pedal may use it. */
 export const TEST_CATALOG = (() => {
@@ -19,7 +32,7 @@ export const TEST_CATALOG = (() => {
   return catalog;
 })();
 
-type FakeHandle = { sim: SimulatedPedal; requests: number; unplug(): void; inject(hex: string): void };
+type FakeHandle = { sim: SimulatedPedal; requests: number; queries: number; unplug(): void; plug(): void; inject(hex: string): void };
 declare global {
   interface Window {
     __pedal?: FakeHandle;
@@ -49,10 +62,18 @@ export const test = base.extend<{ checks: void }>({
 });
 export { expect };
 
-/** A visitor who has accepted the terms (no intro panel). */
-export const returning = (page: Page) => page.addInitScript(([k, v]) => localStorage.setItem(k, v), [ACCEPTED_KEY, TERMS_VERSION]);
+/** A visitor who has accepted the terms (no intro panel), later in a browser session (no About panel at the start). */
+export const returning = (page: Page) =>
+  page.addInitScript(([k, v, s]) => {
+    localStorage.setItem(k, v);
+    sessionStorage.setItem(s, '1');
+  }, [ACCEPTED_KEY, TERMS_VERSION, INFO_SHOWN_KEY]);
 
-/** A simulated pedal behind WebMIDI; `catalog: false` leaves the visitor without a catalogue file. */
+/**
+ * A simulated pedal behind WebMIDI. The visitor has the invented test catalogue as their own file, which overrides
+ * the shipped one, and the pedal has its effects; `catalog: false` leaves the visitor without a file, so the editor
+ * uses the shipped catalogue (give the pedal its effects with `realCatalog`).
+ */
 export async function withPedal(page: Page, options: FakeOptions & { catalog?: boolean } = {}) {
   await returning(page);
   if (options.catalog !== false) await page.addInitScript(([k, v]) => localStorage.setItem(k, v), [CATALOG_KEY, JSON.stringify(TEST_CATALOG)]);
@@ -64,11 +85,11 @@ export const currentPreset = (page: Page) => page.getByTestId('current-preset');
 export const presetButton = (page: Page, label: string) => page.locator('.presets li button', { hasText: label });
 export const moduleButton = (page: Page, name: string) => page.locator('.chain .mod', { has: page.locator('.mname', { hasText: new RegExp(`^${name}$`) }) });
 
-/** Open the page with a simulated pedal behind WebMIDI and connect to it. */
+/** Open the page with a simulated pedal behind WebMIDI and connect to it with the button, as on a first visit. */
 export async function connect(page: Page, options: FakeOptions & { catalog?: boolean } = {}) {
   await withPedal(page, options);
   await page.goto('./');
-  await page.getByRole('main').getByRole('button', { name: 'Connect pedal' }).click();
+  await page.getByRole('main').getByRole('button', { name: 'Connect device' }).click();
   await expect(currentPreset(page)).toContainText(/[PF]\d\d/, { timeout: 10_000 });
 }
 

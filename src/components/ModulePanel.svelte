@@ -1,8 +1,8 @@
 <script lang="ts">
   // One module of the signal chain: its switch, its effect and the effect's parameters. The AMP has two sides, its
   // amp models and Clone; the Clone side is the pedal's tenth module and has no switch of its own.
-  import { CLONE_MODULE, MODULES, NOTE_DIVISIONS } from '../lib/protocol/index.js';
-  import { formatValue, stepOf, type CatalogParam } from '../lib/catalog';
+  import { CLONE_MODULE, MODULES } from '../lib/protocol/index.js';
+  import { divisionsOf, formatValue, paramLabel, stepOf, type CatalogParam } from '../lib/catalog';
   import { editor } from '../lib/store.svelte';
   import SliderRow from './SliderRow.svelte';
   import Toggle from './Toggle.svelte';
@@ -26,6 +26,8 @@
   const synced = (p: CatalogParam) => p.sync != null && values[p.sync] === 1;
   const kindOf = (p: CatalogParam) => p.kind ?? (p.options && p.options.length === p.max - p.min + 1 ? 'enum' : 'range');
   const id = (p: CatalogParam) => `m${source}-p${p.id}`;
+  const labelOf = (p: CatalogParam) => (effect ? paramLabel(effect, p) : '');
+  const divisions = $derived(divisionsOf(editor.catalog));
 
   function toggle(p: CatalogParam, on: boolean) {
     const [target] = governed(p);
@@ -62,17 +64,24 @@
   {#if effect}
     <div class="rows">
       {#each effect.params as p (p.id)}
-        {#if kindOf(p) === 'toggle'}
+        {#if p.name === null}
+          <!-- the catalogue knows this parameter by number only: shown as the pedal reports it, not changed here -->
+          <div class="line unnamed">
+            <span class="name">{labelOf(p)}</span>
+            <span class="raw">{Number(editor.paramValue(source, p.id).toFixed(3))}</span>
+            <span class="muted">Known by its number only, so it is shown as the pedal reports it and cannot be changed here.</span>
+          </div>
+        {:else if kindOf(p) === 'toggle'}
           <div class="line">
-            <span class="name" id="{id(p)}-label">{p.name}</span>
-            <Toggle checked={editor.paramValue(source, p.id) === 1} {disabled} label={p.name} onchange={(on) => toggle(p, on)} />
-            <span class="muted">{governed(p).length ? `When on, ${governed(p).map((q) => q.name).join(', ')} follows the tempo as a note value` : ''}</span>
+            <span class="name" id="{id(p)}-label">{labelOf(p)}</span>
+            <Toggle checked={editor.paramValue(source, p.id) === 1} {disabled} label={labelOf(p)} onchange={(on) => toggle(p, on)} />
+            <span class="muted">{governed(p).length ? `When on, ${governed(p).map(labelOf).join(', ')} ${governed(p).length > 1 ? 'follow' : 'follows'} the tempo as a note value` : ''}</span>
           </div>
         {:else if synced(p)}
           <div class="line">
-            <label class="name" for={id(p)}>{p.name}</label>
+            <label class="name" for={id(p)}>{labelOf(p)}</label>
             <select id={id(p)} {disabled} value={String(Math.round(editor.paramValue(source, p.id)))} onchange={(e) => editor.setParameter(source, p, Number(e.currentTarget.value), true)}>
-              {#each NOTE_DIVISIONS as division, i (i)}
+              {#each divisions as division, i (i)}
                 <option value={String(i)}>{division}</option>
               {/each}
             </select>
@@ -80,7 +89,7 @@
           </div>
         {:else if kindOf(p) === 'enum'}
           <div class="line">
-            <label class="name" for={id(p)}>{p.name}</label>
+            <label class="name" for={id(p)}>{labelOf(p)}</label>
             <select id={id(p)} {disabled} value={String(Math.round(editor.paramValue(source, p.id)))} onchange={(e) => editor.setParameter(source, p, Number(e.currentTarget.value), true)}>
               {#each p.options ?? [] as option, i (i)}
                 <option value={String(p.min + i)}>{option}</option>
@@ -90,7 +99,7 @@
         {:else}
           <SliderRow
             id={id(p)}
-            label={p.name}
+            label={labelOf(p)}
             value={editor.paramValue(source, p.id)}
             min={p.min}
             max={p.max}
@@ -109,8 +118,9 @@
         {#if editor.catalog}
           This effect is not in the catalogue in use, so its parameters cannot be named or changed here.
         {:else}
-          No effect catalogue is loaded, so effects and parameters are shown as numbers and cannot be changed here. The
-          switch, the chain, volume, tempo and presets work without one. A catalogue file can be loaded in the About panel.
+          No effect catalogue could be loaded, so effects and parameters are shown as numbers and cannot be changed
+          here. The switch, the chain, volume, tempo and presets work without one. A catalogue file can be loaded in
+          the About panel.
         {/if}
       </p>
       <dl>
@@ -175,6 +185,10 @@
   }
   .line select {
     min-width: 8rem;
+  }
+  .raw {
+    font-variant-numeric: tabular-nums;
+    min-width: 3rem;
   }
   dl {
     display: grid;

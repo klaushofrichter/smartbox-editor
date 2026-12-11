@@ -2,7 +2,9 @@
   // Shown on the first visit, and again after the terms of use change; then closed only by accepting them. The
   // accepted terms version is remembered in this browser (localStorage); when storage is not available (some
   // private windows) the panel simply shows again next time. Opened from the About button, it closes like any dialog.
-  import { ACCEPTED_KEY, TERMS_VERSION } from '../lib/terms';
+  // Once the terms are accepted it also opens at the start of a browser session in which no pedal is connected, as
+  // ge150pro-editor's does (App.svelte, start).
+  import { ACCEPTED_KEY, INFO_SHOWN_KEY, TERMS_VERSION } from '../lib/terms';
 
   export function termsAccepted(): boolean {
     try {
@@ -10,6 +12,17 @@
     } catch {
       return false;
     }
+  }
+
+  /** True the first time it is asked in a browser session (a new tab or window), then false. */
+  export function firstInSession(): boolean {
+    try {
+      if (sessionStorage.getItem(INFO_SHOWN_KEY)) return false;
+      sessionStorage.setItem(INFO_SHOWN_KEY, '1');
+    } catch {
+      // no storage: shown on every load
+    }
+    return true;
   }
 
   function remember() {
@@ -22,10 +35,10 @@
 </script>
 
 <script lang="ts">
-  import { PUBLIC_CATALOG, catalogCounts, loadUserCatalog, type CatalogFile } from '../lib/catalog';
+  import { catalogCounts, loadShipped, loadUserCatalog, type CatalogFile, type Shipped } from '../lib/catalog';
   import { errorText } from '../lib/files';
   import { HARDWARE_STATUS, HARDWARE_SUMMARY, STATUS_LABEL } from '../lib/hardware';
-  import { LICENSE_URL, REPO, SONICMASTER } from '../lib/links';
+  import { LICENSE_URL, NOTICES_URL, REPO, SONICMASTER } from '../lib/links';
   import { APP_VERSION, editor } from '../lib/store.svelte';
   import Dialog from './Dialog.svelte';
 
@@ -35,9 +48,20 @@
   let userCatalog = $state.raw<CatalogFile | null>(loadUserCatalog());
   let catalogMessage = $state('');
   let catalogProblem = $state('');
-  const shipped = PUBLIC_CATALOG.catalog;
+  /** The catalogue shipped with the app: loaded when this panel shows its catalogue section, not with the page. */
+  let shippedFile = $state.raw<Shipped | null>(null);
+  $effect(() => {
+    if (accepted) void loadShipped().then((file) => (shippedFile = file));
+  });
+  const shipped = $derived(shippedFile?.catalog ?? null);
   /** The catalogue a real pedal would get now. */
   const real = $derived(userCatalog ?? shipped);
+  /** Where the shipped catalogue's facts come from, as the file itself records it. */
+  const sonicmaster = $derived(shipped?.sources?.sonicmaster as { project?: string; url?: string; licence?: string; copyright?: string; commit?: string } | undefined);
+  const measured = $derived(shipped?.sources?.['verified-on-pedal'] as { firmware?: string; date?: string } | undefined);
+  /** The licence text between the code fences of THIRD-PARTY-NOTICES.md. */
+  const licenceText = $derived(/```\n([\s\S]*?)```/.exec(shippedFile?.notices ?? '')?.[1].trim() ?? '');
+  const approved = $derived(shipped?.sources?.['vendor-name-approved'] as { parameters?: number; syncLinks?: number } | undefined);
   const counts = (c: CatalogFile) => {
     const n = catalogCounts(c);
     return `${n.effects} effects, ${n.params} parameters`;
@@ -119,29 +143,61 @@
     <section>
       <h3>Effect catalogue</h3>
       <p>
-        Which effects a module offers and the range of each parameter comes from a catalogue. The pedal's own catalogue
-        is its maker's data and is not part of this app.
-        {#if real}
-          For a pedal, this browser uses <strong>{userCatalog ? 'your catalogue file' : (real.title ?? 'the catalogue shipped with the app')}</strong> ({counts(real)}).
+        Which effects a module offers, and the name and range of each parameter, comes from a catalogue.
+        {#if userCatalog}
+          This browser uses <strong>your catalogue file</strong> ({counts(userCatalog)}) instead of the one shipped with
+          the app, for a pedal and for the demo.
+        {:else if shipped}
+          This app ships <strong>a catalogue of the Smart Box's effects</strong> ({counts(shipped)}), used for a pedal
+          and for the demo.
+        {:else if shippedFile}
+          <strong>No catalogue is loaded:</strong> effects and parameters are then shown as numbers and cannot be
+          changed, while switches, chain, volume, tempo, presets and backups work.
         {:else}
-          <strong>No catalogue for a real pedal is loaded:</strong> effects and parameters are then shown as numbers and
-          cannot be changed, while switches, chain, volume, tempo, presets and backups work.
+          Loading the catalogue…
         {/if}
-        The demo uses an invented catalogue with made-up effects.
       </p>
-      {#if real?.attribution}
+      {#if shipped && sonicmaster}
         <div class="attribution" data-testid="catalog-attribution">
-          <p>{real.attribution.text}</p>
-          {#if real.attribution.sources?.length}
+          <p><strong>Where the shipped catalogue comes from</strong></p>
+          <ul>
+            <li>
+              Effect names, parameter names, ranges, steps, kinds and Sync links:
+              <a href={sonicmaster.url ?? SONICMASTER} target="_blank" rel="noopener">{sonicmaster.project ?? 'SonicMaster'}</a>,
+              {sonicmaster.licence ?? 'MIT'} licence, {sonicmaster.copyright}{sonicmaster.commit ? ` (its data files at commit ${sonicmaster.commit.slice(0, 7)})` : ''}.
+            </li>
+            <li>
+              Measured on a pedal by this project{measured?.firmware ? ` (firmware ${measured.firmware})` : ''}: the
+              parameter defaults, three effect numbers, two delay effects, the ranges the pedal accepts, the order of the
+              delay menu and the note values.
+            </li>
+            {#if approved?.parameters}
+              <li>
+                The names of {approved.parameters} parameters that SonicMaster does not list{approved.syncLinks ? `, and ${approved.syncLinks} Sync links,` : ''}
+                are the pedal's own names for them, used with approval.
+              </li>
+            {/if}
+          </ul>
+          <details>
+            <summary>SonicMaster's copyright notice and licence</summary>
+            <pre class="licence">{licenceText}</pre>
+          </details>
+          <p class="muted"><a href={NOTICES_URL} target="_blank" rel="noopener">Third-party notices</a> in the source repository.</p>
+        </div>
+      {/if}
+      {#if userCatalog?.attribution}
+        <div class="attribution" data-testid="user-catalog-attribution">
+          <p>{userCatalog.attribution.text}</p>
+          {#if userCatalog.attribution.sources?.length}
             <ul>
-              {#each real.attribution.sources as source (source.name)}
+              {#each userCatalog.attribution.sources as source (source.name)}
                 <li>{#if source.url}<a href={source.url} target="_blank" rel="noopener">{source.name}</a>{:else}{source.name}{/if}{source.license ? ` (${source.license})` : ''}</li>
               {/each}
             </ul>
           {/if}
         </div>
       {/if}
-      {#if PUBLIC_CATALOG.problem}<p class="problem" role="alert">{PUBLIC_CATALOG.problem}</p>{/if}
+      {#if shippedFile?.problem}<p class="problem" role="alert">{shippedFile.problem}</p>{/if}
       <div class="line">
         <label class="btn">
           Load a catalogue file…
@@ -196,6 +252,15 @@
     border-left: 3px solid var(--accent);
     padding: 2px 12px;
     margin: 8px 0;
+  }
+  .licence {
+    white-space: pre-wrap;
+    font-size: 0.82rem;
+    margin: 8px 0 0;
+  }
+  .attribution summary {
+    cursor: pointer;
+    padding: 6px 0;
   }
   .attribution ul {
     margin: 4px 0;

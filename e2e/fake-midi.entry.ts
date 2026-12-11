@@ -6,17 +6,30 @@
 //
 //   window.__pedalOptions   set by the test before this script: see FakeOptions
 //   window.__pedal.sim      the SimulatedPedal: hand.*, faults.*, received, rejected, dangerous, ruleBreaks, presets…
-//   window.__pedal.unplug() the USB cable is pulled
+//   window.__pedal.unplug() the USB cable is pulled: the ports stay listed as disconnected, as in Chrome
+//   window.__pedal.plug()   the pedal is plugged in (again, or for the first time with `absent`)
 //   window.__pedal.inject(hex)  a message arrives that the editor did not ask for (another program on the port)
 //   window.__pedal.requests how often the page asked for MIDI access
+//   window.__pedal.queries  how often the page asked whether MIDI is already allowed
+//
+// The permission is as in Chrome: "prompt" until a request for MIDI access succeeds (the test's click stands for the
+// visitor's yes), "granted" from the start with `granted` (a visitor who allowed it on an earlier visit), "denied"
+// with `denied`. navigator.permissions.query is replaced for the name "midi" only.
 import { SimulatedPedal } from '../src/lib/protocol/sim/pedal.js';
 import { encodeMessage, fromHex } from '../src/lib/protocol/index.js';
 import { createDemoState } from '../src/lib/demo';
 import demoCatalog from '../src/lib/catalog/demo-catalog.json';
+import publicCatalog from '../src/lib/catalog/public-catalog.json';
 
 export interface FakeOptions {
-  /** No pedal plugged in. */
+  /** No pedal plugged in (yet: `plug()` plugs it in later). */
   absent?: boolean;
+  /** The browser already allows MIDI with System Exclusive for this page, from an earlier visit. */
+  granted?: boolean;
+  /** Another program holds the pedal's ports: they are listed but cannot be opened. */
+  busy?: boolean;
+  /** The pedal has the effects of the catalogue shipped with the app (default: those of the invented test catalogue). */
+  realCatalog?: boolean;
   /** The browser refuses MIDI with System Exclusive. */
   denied?: boolean;
   /** Two pedals are connected. */
@@ -46,6 +59,8 @@ class FakePort {
     for (const listener of Array.from(this.listeners.get(type) ?? [])) listener({ ...event, port: this });
   }
   async open() {
+    if (options.busy) throw new DOMException('the port is in use', 'InvalidAccessError');
+    if (this.state !== 'connected') throw new DOMException('the port is not connected', 'InvalidAccessError');
     this.connection = 'open';
     return this;
   }
@@ -56,10 +71,11 @@ class FakePort {
 }
 
 const options: FakeOptions = (window as unknown as { __pedalOptions?: FakeOptions }).__pedalOptions ?? {};
-const catalog = options.noCatalog ? undefined : demoCatalog;
-const state = createDemoState(demoCatalog as never);
+const pedalCatalog = options.realCatalog ? publicCatalog : demoCatalog;
+const catalog = options.noCatalog ? undefined : pedalCatalog;
+const state = createDemoState(pedalCatalog as never);
 state.current = options.current ?? 0;
-const sim = new SimulatedPedal({ catalog, state });
+const sim = new SimulatedPedal({ catalog: catalog as never, state });
 
 const input = new FakePort('input', 'Smart Box', 'in-1');
 const output = Object.assign(new FakePort('output', 'Smart Box', 'out-1'), {
@@ -72,13 +88,32 @@ sim.connect((bytes: Uint8Array) => {
   if (input.state === 'connected' && input.connection === 'open') input.emit('midimessage', { data: bytes });
 });
 
+/** The pedal's ports are known to the browser: from the first time it was plugged in. */
+let listed = !options.absent;
+if (options.absent) input.state = output.state = 'disconnected';
+let permission: 'granted' | 'prompt' | 'denied' = options.denied ? 'denied' : options.granted ? 'granted' : 'prompt';
+
+/** Every MIDIAccess the page got: each hears about ports that come and go. */
+const accesses: { emit(): void }[] = [];
+const portsChanged = () => {
+  input.emit('statechange');
+  output.emit('statechange');
+  for (const access of accesses) access.emit();
+};
+
 const handle = {
   sim,
   requests: 0,
+  queries: 0,
   unplug() {
     input.state = output.state = 'disconnected';
-    input.emit('statechange');
-    output.emit('statechange');
+    input.connection = output.connection = 'closed';
+    portsChanged();
+  },
+  plug() {
+    listed = true;
+    input.state = output.state = 'connected';
+    portsChanged();
   },
   inject(hex: string) {
     for (const wire of encodeMessage(fromHex(hex))) input.emit('midimessage', { data: wire });
@@ -86,21 +121,50 @@ const handle = {
 };
 (window as unknown as { __pedal: typeof handle }).__pedal = handle;
 
+const second = [new FakePort('input', 'Smart Box', 'in-2'), new FakePort('output', 'Smart Box', 'out-2')];
+// other MIDI devices on the computer must be left alone
+const other = [new FakePort('input', 'Some Keyboard', 'in-9'), new FakePort('output', 'Some Keyboard', 'out-9')];
+
 Object.defineProperty(navigator, 'requestMIDIAccess', {
   configurable: true,
   value: async (asked?: { sysex?: boolean }) => {
     handle.requests++;
-    if (options.denied) throw new DOMException('Permission denied', 'NotAllowedError');
+    if (permission === 'denied') throw new DOMException('Permission denied', 'NotAllowedError');
     if (!asked?.sysex) throw new DOMException('the editor must ask for System Exclusive', 'SecurityError');
-    const present = options.absent ? [] : [[input, output]];
-    if (options.two) present.push([new FakePort('input', 'Smart Box', 'in-2'), new FakePort('output', 'Smart Box', 'out-2')]);
-    // other MIDI devices on the computer must be left alone
-    const other = [new FakePort('input', 'Some Keyboard', 'in-9'), new FakePort('output', 'Some Keyboard', 'out-9')];
+    permission = 'granted';
     sim.open(); // a freshly started MIDI server answers 14 08 01 a moment after the port is opened
-    return {
-      sysexEnabled: true,
-      inputs: new Map([...present.map(([i]) => i), other[0]].map((p) => [p.id, p])),
-      outputs: new Map([...present.map(([, o]) => o), other[1]].map((p) => [p.id, p])),
+    const listeners = new Set<() => void>();
+    const ports = (index: 0 | 1) => {
+      const present = [...(listed ? [[input, output][index]] : []), ...(options.two ? [second[index]] : []), other[index]];
+      return new Map(present.map((p) => [p.id, p]));
     };
+    const access = {
+      sysexEnabled: true,
+      get inputs() {
+        return ports(0);
+      },
+      get outputs() {
+        return ports(1);
+      },
+      addEventListener: (type: string, listener: () => void) => void (type === 'statechange' && listeners.add(listener)),
+      removeEventListener: (_type: string, listener: () => void) => void listeners.delete(listener),
+      emit: () => Array.from(listeners).forEach((listener) => listener()),
+    };
+    accesses.push(access);
+    return access;
   },
 });
+
+// "Is MIDI with System Exclusive already allowed?" The page may ask for MIDI access without a click only after a yes.
+const permissions = navigator.permissions;
+const realQuery = permissions?.query?.bind(permissions);
+if (permissions) {
+  Object.defineProperty(permissions, 'query', {
+    configurable: true,
+    value: async (descriptor: { name: string; sysex?: boolean }) => {
+      if (descriptor?.name !== 'midi') return realQuery!(descriptor as PermissionDescriptor);
+      handle.queries++;
+      return { name: 'midi', state: permission };
+    },
+  });
+}
