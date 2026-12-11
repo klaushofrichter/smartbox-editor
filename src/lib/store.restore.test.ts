@@ -66,6 +66,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // whatever a test did, the names the editor shows are the pedal's (SB-037)
+  if (editor.ready) expect(editor.names).toEqual(pedal.presets.map((p) => p.name));
   expect(pedal.dangerous).toEqual([]);
   expect(pedal.rejected).toEqual([]);
   expect(pedal.ruleBreaks).toEqual([]);
@@ -178,7 +180,8 @@ describe('reset to factory', () => {
     const sent = pedal.received.slice(planned).filter((r) => r.kind === 'message').map((r) => hexBytes(r.bytes));
     expect(sent[0]).toBe('12 4F 63 00 00 00');
     expect(sent[1]).toBe('11 4B 31 00 63 00');
-    expect(sent.at(-4)).toBe('11 43 31 00 00 00');
+    // at the end the select of the preset that was current before, its live sound, and the names
+    expect(sent.slice(-5)).toEqual(['11 43 31 00 00 00', '12 43', expect.stringMatching(/^12 41/), '12 43', '12 40']);
     expect(pedal.presets[49]).toEqual(pedal.presets[99]);
     expect(outcomes()).toEqual(['P50 identical']);
     expect(editor.restoreJob).toMatchObject({ phase: 'done' });
@@ -347,6 +350,69 @@ describe('restore from a backup', () => {
     expect(result().stopped).toBeNull();
   });
 
+  // Seen on a pedal (11 December 2026): P50 was rebuilt under a new name, and the list at the left kept the old one.
+  test('a rebuild that changes the name: the list shows the new name, like the pedal', async () => {
+    const backup = backupOf((p) => {
+      p[3].preset.volume = 60;
+      p[3].name = 'RESTORE 1';
+    });
+    const old = editor.presetName(3);
+    expect(await restore({ mode: 'backup', backup, filename: 'b.json', indexes: [3] })).toBe(true);
+    expect(outcomes()).toEqual(['P04 identical']);
+    expect(pedal.presets[3].name).toBe('RESTORE 1');
+    expect(editor.presetName(3)).not.toBe(old);
+    expect(editor.presetName(3)).toBe('RESTORE 1');
+    expect(editor.names).toEqual(pedal.presets.map((p) => p.name));
+  });
+
+  test('the names are read from the pedal after the run, also when the library’s own check after a save ends early', async () => {
+    // a pedal whose save does not keep what the live sound holds in unused slots: the library's check after the
+    // save says so and ends before its read of the names; the run judges the stored preset itself and goes on
+    pedal.assumptions.saveKeepsUnusedSlots = false;
+    pedal.presets[3].preset.values[1][7] = 9;
+    const backup = backupOf((p) => {
+      p[3].preset.volume = 60;
+      p[3].name = 'RESTORE 1';
+    });
+    const before = pedal.received.length;
+    expect(await restore({ mode: 'backup', backup, filename: 'b.json', indexes: [3] })).toBe(true);
+    expect(result().rows[0]).toMatchObject({ outcome: 'same-settings', unused: 1 });
+    expect(pedal.presets[3].name).toBe('RESTORE 1');
+    expect(editor.presetName(3)).toBe('RESTORE 1');
+    expect(editor.names).toEqual(pedal.presets.map((p) => p.name));
+    // one read of the names, after the preset that was current before was selected again; nothing else is new
+    expect(ops(before).slice(-4)).toEqual(['12 43', '12 41', '12 43', '12 40']);
+    expect(writesSent(before)).toEqual(['11 43', '11 42', '11 4A', '11 43']);
+    // what the library said is in the report and the log, not lost
+    expect(editor.restoreJob!.report!.text).toContain('Saving P04: the library’s own check afterwards said “the stored preset read after the save differs from the live buffer”');
+    expect(editor.restoreJob!.ending.join(' ')).toContain('The run read the stored preset itself and judged it.');
+  });
+
+  test('a run that stops: the names are still read, and the list shows what the pedal holds', async () => {
+    pedal.assumptions.saveKeepsUnusedSlots = false;
+    pedal.presets[2].preset.values[1][7] = 9;
+    const backup = backupOf((p) => {
+      p[2].preset.volume = 60;
+      p[2].name = 'First';
+      p[3].preset.values[3][0] = 71;
+      p[3].name = 'Second';
+    });
+    const real = pedal._applyParameter.bind(pedal);
+    pedal._applyParameter = (module: number, parameter: number, value: number) => (module === 3 ? { syncChanged: false, applied: value, slot: parameter, changed: true } : real(module, parameter, value));
+    const before = pedal.received.length;
+    expect(await restore({ mode: 'backup', backup, filename: 'b.json', indexes: [2, 3] })).toBe(false);
+    expect(outcomes()).toEqual(['P03 same-settings', 'P04 failed']);
+    expect(persistentSent(before)).toEqual(['11 4A']);
+    expect(editor.presetName(2)).toBe('First');
+    expect(editor.presetName(3)).not.toBe('Second'); // not saved, on the pedal neither
+    expect(editor.names).toEqual(pedal.presets.map((p) => p.name));
+    // after the stop: one read of the names, and no write and no select
+    expect(ops(before).at(-1)).toBe('12 40');
+    expect(writesSent(before).at(-1)).toBe('11 48');
+    expect(pedal.current).toBe(3);
+    pedal._applyParameter = real;
+  });
+
   test('a write the pedal acknowledges and does not apply: the live compare fails, nothing is saved, the run stops', async () => {
     const backup = backupOf((p) => {
       p[3].preset.values[3][0] = 71;
@@ -364,7 +430,7 @@ describe('restore from a backup', () => {
     expect(pedal.current).toBe(3);
     expect(writesSent(before).at(-1)).toBe('11 48');
     expect(editor.current).toBe(3);
-    expect(editor.restoreJob!.ending[0]).toBe('The run stopped early; the editor sent nothing more and selected nothing.');
+    expect(editor.restoreJob!.ending[0]).toBe('The run stopped early; the editor wrote nothing more and selected nothing.');
     // "Discard": the current preset is selected again, which loads what is stored
     pedal._applyParameter = real;
     expect(await editor.discardAfterRestore()).toBe(true);
@@ -501,7 +567,7 @@ describe('when the connection misbehaves in the middle of a run', () => {
     const count = pedal.received.length;
     await tick(120);
     expect(pedal.received.length).toBe(count);
-    expect(editor.restoreJob!.ending[0]).toBe('The run stopped early; the editor sent nothing more and selected nothing.');
+    expect(editor.restoreJob!.ending[0]).toBe('The run stopped early; the editor wrote nothing more and selected nothing.');
     expect(editor.restoreJob!.report!.text).toContain('THE RUN STOPPED at P04');
   });
 

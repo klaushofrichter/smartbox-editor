@@ -15,6 +15,18 @@
   let opened = $state.raw<{ filename: string; backup: BackupFile } | null>(null);
   let compared = $state.raw<CompareRow[] | null>(null);
   const differing = $derived(compared?.filter((r) => !r.same) ?? []);
+  /**
+   * A comparison is of the moment it was made: once the pedal's stored presets may have changed (a restore, a
+   * save, a rename, a copy, also one the pedal reports), it is dropped rather than shown as the pedal's state.
+   */
+  let comparedAt = -1;
+  let outdated = $state(false);
+  $effect(() => {
+    if (compared && editor.storedChanges !== comparedAt) {
+      compared = null;
+      outdated = true;
+    }
+  });
 
   async function backUp() {
     message = problem = '';
@@ -27,6 +39,7 @@
     message = `Saved ${result.filename} with ${result.backup.presets.length} presets. Keep the file somewhere safe.`;
     opened = result;
     compared = null;
+    outdated = false;
   }
 
   async function open(e: Event & { currentTarget: HTMLInputElement }) {
@@ -37,6 +50,7 @@
     try {
       opened = { filename: file.name, backup: parseBackup(await file.text()) };
       compared = null;
+      outdated = false;
     } catch (err) {
       problem = `${file.name}: ${errorText(err)}`;
     }
@@ -45,12 +59,17 @@
   async function compare() {
     if (!opened) return;
     message = problem = '';
-    compared = await editor.compare(opened.backup);
+    outdated = false;
+    const at = editor.storedChanges;
+    const rows = await editor.compare(opened.backup);
+    comparedAt = at;
+    compared = rows;
     if (!compared && !editor.stopReason) problem = 'The comparison was not finished.';
   }
 </script>
 
-<Dialog title="Backups" wide onclose={() => { editor.stopReading(); onclose(); }}>
+<!-- closes on a click outside (SB-040), but not while it reads the pedal: that would stop the backup -->
+<Dialog title="Backups" wide outside={!editor.progress} onclose={() => { editor.stopReading(); onclose(); }}>
   <section>
     <h3>Back up the pedal</h3>
     <p>
@@ -89,7 +108,10 @@
         <span class="muted">Open a backup file to restore from it.</span>
       {/if}
     </div>
-    <p class="muted small">Tried only against a simulated pedal so far, not on a real Smart Box.</p>
+    <p class="muted small" data-testid="backups-restore-hardware">
+      Tried on a Smart Box with single presets (a copy, a rebuild, a reset to factory). A run over many presets has
+      been tried only against a simulated pedal so far.
+    </p>
   </section>
 
   {#if opened}
@@ -104,6 +126,8 @@
           <span role="status">
             {differing.length === 0 ? 'The pedal holds the same 100 presets as this backup.' : `${differing.length} of 100 presets differ from the pedal.`}
           </span>
+        {:else if outdated}
+          <span class="muted" role="status" data-testid="compare-outdated">The pedal's presets were changed since the comparison. Compare again to see how they stand now.</span>
         {/if}
       </div>
       {#if compared && differing.length}

@@ -96,7 +96,8 @@
   const inUse = () => (editor.kind === 'usb' ? ', also for the pedal that is connected: nothing was sent to it' : editor.kind === 'simulated' ? '; the demo was started anew with it' : '');
 </script>
 
-<Dialog title="Smart Box Editor" mustAnswer={!accepted} onclose={onconfirm}>
+<!-- closes on a click outside (SB-040): nothing here is staged; a catalogue file is used the moment it is chosen -->
+<Dialog title="Smart Box Editor" mustAnswer={!accepted} outside onclose={onconfirm}>
   <p id="about-what">
     An unofficial editor for the SONICAKE Smart Box (QME-20) guitar pedal that runs in this browser tab. It talks to
     the pedal over USB (Chrome or Edge on a computer): presets, the nine effect modules, the signal chain, volume and

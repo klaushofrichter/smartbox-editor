@@ -75,7 +75,7 @@ test('reset one preset to factory from its row: plan, backup, one question, one 
   const before = await count(page);
   await page.getByRole('button', { name: 'Reset P50 to factory…' }).click();
   const dialog = plan(page, 'Reset user presets to factory');
-  await expect(dialog.getByTestId('restore-hardware')).toContainText('Restoring has been tried only against a simulated pedal so far, not on a real Smart Box.');
+  await expect(dialog.getByTestId('restore-hardware')).toContainText('Restoring single presets has been tried on a Smart Box: by a copy, by a rebuild and as a reset to factory');
   // one row, for this preset only
   await expect(dialog.getByRole('table').locator('tbody tr')).toHaveCount(1, { timeout: 15_000 });
   await expect(planRow(dialog, 'P50')).toContainText('Copy from F50');
@@ -290,11 +290,67 @@ test('one preset of an opened backup: "Restore…" on its row plans and writes t
   const now = await presets(page);
   expect(same(now[49], backup[49])).toBe(true);
   expect(now[10].preset.volume).not.toBe(18); // the other difference of the file was not asked for
+  // the rebuild also renamed the preset: the list at the left shows the pedal's name (SB-037)
+  await expect(presetButton(page, 'P50')).toContainText('Fifty');
   // a backup counts until something stored changes: the run just changed something, so the next plan asks again
   await closeResult(dialog);
   await backups.getByRole('button', { name: 'Restore P11 from this backup…' }).click();
   await expect(dialog.getByRole('button', { name: 'Back up first' })).toBeVisible({ timeout: 15_000 });
   await expect(dialog.getByRole('button', { name: 'Overwrite 1 preset on the pedal' })).toBeDisabled();
+});
+
+// Seen on a pedal (11 December 2026): after P50 was rebuilt from a file that also renamed it, the list at the left
+// kept the old name. The names are read from the pedal after every run (SB-037), whatever the library's own check
+// after the save did; here the pedal's save drops what the live sound holds in unused slots, so that check ends early.
+test('after a rebuild that renames a preset, the list, the header, the copy dialog and Backups show what the pedal holds', async ({ page }) => {
+  await connect(page);
+  await page.evaluate(() => {
+    const { sim } = window.__pedal!;
+    sim.assumptions.saveKeepsUnusedSlots = false;
+    sim.presets[49].preset.values[1][7] = 9; // a left-over in a slot the effect does not use
+  });
+  const backup = await presets(page);
+  const old = backup[49].name;
+  backup[49].preset.volume = 60;
+  backup[49].name = 'RESTORE 1';
+  const backups = await openBackup(page, backup);
+  await backups.getByRole('button', { name: 'Compare with the pedal' }).click();
+  await expect(backups).toContainText('1 of 100 presets differ from the pedal.', { timeout: 15_000 });
+  await expect(backups).toContainText(`(on the pedal: ${old})`);
+  await expect(presetButton(page, 'P50')).toContainText(old);
+
+  await backups.getByRole('button', { name: 'Restore P50 from this backup…' }).click();
+  const dialog = plan(page);
+  await expect(planRow(dialog, 'P50')).toContainText('Rebuild', { timeout: 15_000 });
+  await backUpFirst(page, dialog);
+  const before = await count(page);
+  await dialog.getByRole('button', { name: 'Overwrite 1 preset on the pedal' }).click();
+  await expect(dialog.getByTestId('restore-outcome')).toContainText('Done. 1 preset: 1 same settings.', { timeout: 15_000 });
+  // what the library's check said is not lost, and the names were read once, last
+  await expect(dialog).toContainText('Saving P50: the library’s own check afterwards said “the stored preset read after the save differs from the live buffer”');
+  expect((await sentFrom(page, before)).at(-1)).toBe('12 40');
+  expect(await persistentFrom(page, before)).toEqual(['11 4A']);
+  expect((await presets(page))[49].name).toBe('RESTORE 1');
+  await closeResult(dialog);
+
+  // the comparison made before the run is not shown as the pedal's state any more
+  await expect(backups.getByTestId('compare-outdated')).toHaveText("The pedal's presets were changed since the comparison. Compare again to see how they stand now.");
+  await expect(backups).not.toContainText(`(on the pedal: ${old})`);
+  await expectAccessible(page);
+  await backups.getByRole('button', { name: 'Compare with the pedal' }).click();
+  await expect(backups).toContainText('The pedal holds the same 100 presets as this backup.', { timeout: 15_000 });
+  await expect(backups).not.toContainText('(on the pedal:');
+  await backups.getByRole('button', { name: 'Close' }).click();
+
+  // the list at the left, the header and the copy dialog
+  await expect(presetButton(page, 'P50')).toContainText('RESTORE 1');
+  await expect(presetButton(page, 'P50')).not.toContainText(old);
+  await page.getByRole('button', { name: 'Copy F02 to…' }).click();
+  const copy = page.getByRole('dialog', { name: 'Copy F02 to…' });
+  await expect(copy.getByLabel('Copy onto').locator('option', { hasText: 'P50' })).toHaveText('P50 RESTORE 1');
+  await copy.getByRole('button', { name: 'Cancel' }).click();
+  await presetButton(page, 'P50').click();
+  await expect(currentPreset(page)).toContainText('P50 RESTORE 1');
 });
 
 test('a backup made in Backups in this session counts; a file that is not a backup opens nothing', async ({ page }) => {
@@ -373,7 +429,7 @@ test('the live sound does not come out as wanted: nothing is saved, the run stop
   await expect(outcome).toContainText('(AMP Gain: 30 instead of 71), so nothing was saved');
   await expect(outcome).toContainText('Stored P04 was not changed: no message that overwrites it had been sent. P04 is the current preset, and its live sound may hold changes from this run that are not saved. Nothing was sent after that.');
   await expect(results(dialog)).toHaveText([/^P04.*Failed/, /^P05.*Not done\s*Not done: the run had stopped\.$/]);
-  await expect(dialog).toContainText('The run stopped early; the editor sent nothing more and selected nothing.');
+  await expect(dialog).toContainText('The run stopped early; the editor wrote nothing more and selected nothing.');
   expect(await persistentFrom(page, before)).toEqual([]);
   expect((await writesFrom(page, before)).at(-1)).toBe('11 42');
   await expectAccessible(page);

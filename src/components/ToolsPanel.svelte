@@ -1,7 +1,8 @@
 <script lang="ts">
   // Tuner, looper and drum machine. They are switched with MIDI control changes, which the pedal neither
   // acknowledges nor reports: what is shown here is what this editor last sent, not what the pedal is doing.
-  // Deleting the loop asks first (the store's `deleteLoop`): it cannot be brought back.
+  // Deleting the loop asks first (the store's `deleteLoop`): it cannot be brought back. Changing Pre/Post asks as
+  // well (`setLooperPlacement`): on the pedal it empties the looper (SB-038).
   import { DRUM_RHYTHMS } from '../lib/protocol/index.js';
   import { editor } from '../lib/store.svelte';
   import Dialog from './Dialog.svelte';
@@ -12,7 +13,12 @@
   const disabled = $derived(!editor.ready);
   const sent = (state: boolean | null, on: string, off: string) => (state === null ? 'nothing sent yet' : `last sent: ${state ? on : off}`);
   const LOOPER_SENT = { record: 'record', play: 'play', stop: 'stop', delete: 'delete' } as const;
-  const looperSent = $derived(u.looper.lastSent === null ? 'nothing sent yet' : `last sent: ${LOOPER_SENT[u.looper.lastSent]}`);
+  // a placement sent after it has emptied the looper: "last sent: play" alone would suggest a loop that plays
+  const looperSent = $derived(
+    u.looper.lastSent === null
+      ? editor.looperEmptied ? 'last sent: a change of Pre/Post, which empties the looper' : 'nothing sent yet'
+      : `last sent: ${LOOPER_SENT[u.looper.lastSent]}${editor.looperEmptied ? ', then a change of Pre/Post, which empties the looper' : ''}`,
+  );
 </script>
 
 <Dialog title="Tuner, looper and drums" {onclose}>
@@ -73,14 +79,17 @@
     />
     <div class="line" role="group" aria-label="Looper placement">
       <span class="label">Placement</span>
-      <button class="btn" aria-pressed={u.looper.placement === 'pre'} {disabled} onclick={() => editor.setLooperPlacement('pre')}>Pre (before the effects)</button>
-      <button class="btn" aria-pressed={u.looper.placement === 'post'} {disabled} onclick={() => editor.setLooperPlacement('post')}>Post (after the effects)</button>
+      <button class="btn" aria-pressed={u.looper.placement === 'pre'} {disabled} onclick={() => editor.setLooperPlacement('pre')}>Pre (before the effects)…</button>
+      <button class="btn" aria-pressed={u.looper.placement === 'post'} {disabled} onclick={() => editor.setLooperPlacement('post')}>Post (after the effects)…</button>
       <span class="muted" data-testid="looper-placement-state">{u.looper.placement === null ? 'nothing sent yet' : `last sent: ${u.looper.placement === 'pre' ? 'Pre' : 'Post'}`}</span>
     </div>
+    <p class="muted small" data-testid="looper-placement-note">
+      Changing Pre/Post empties the looper on the pedal: a loop in it is deleted. The record and play volume leave it alone.
+    </p>
     <p class="muted small">
-      Tried on the pedal with its looper screen open: Record on an empty looper starts recording; Play ends the
-      recording and plays the loop; Stop stops it; Delete empties a stopped looper. Open the looper screen first, and
-      watch the pedal's display for what the looper is doing.
+      Tried on a pedal from this editor, with its looper screen open: Record on an empty looper starts recording;
+      Play ends the recording and plays the loop; Stop stops it; Delete empties a stopped looper. Open the looper
+      screen first, and watch the pedal's display for what the looper is doing.
     </p>
   </section>
 
@@ -118,13 +127,14 @@
       onchange={(v, final) => final && editor.setDrumVolume(v)}
     />
     <p class="muted small" data-testid="drum-note">
-      The list holds the ten metronome types that were tried on a pedal. The pedal has more rhythms; they are not
-      yet supported, because their numbers have not been verified. The type and the volume work with the pedal's
-      drum editor open or closed, and neither starts the drums. The drum tempo is the preset's tempo.
+      These ten metronome types are all the pedal has on firmware V1.0.5: its own Drum Type list holds the same
+      ten and starts again after the last. The type and the volume work with the pedal's drum editor open or
+      closed, and neither starts the drums. The drum tempo is the preset's tempo.
     </p>
     <p class="muted small" data-testid="drum-redraw-note">
-      With its drum screen open, the pedal's display does not redraw when a type or volume arrives: the new value
-      shows there after you press DRUM on the pedal to step to that item.
+      With its drum screen open, the pedal's display does not redraw when a type or volume arrives, nor when the
+      drum editor is opened again from here: the new value shows there after you press DRUM on the pedal once
+      around its items.
     </p>
     <p class="muted small" data-testid="unknown-note">
       A volume the editor has not sent yet is not known here: the pedal never reports it. Until you set one, there
