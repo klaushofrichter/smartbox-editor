@@ -11,6 +11,9 @@
 //   what will be overwritten. Only its yes leads to a call with the confirm flag, and those calls are in this file
 //   only (store.test.ts checks both). Deleting the looper's loop is asked about in the same way: it is not stored
 //   data, but it cannot be brought back (SB-018).
+// - Restoring presets (SB-028) is one such question for a whole run: the dialog shows the plan, needs a backup made
+//   in this session, and names the count; only then does `restore` pass the confirm flag to the copies, saves and
+//   renames of the run (src/lib/restore.ts runs them and reads everything back).
 // - Everything is sent by the protocol library's client, behind its send guard. This file never builds bytes.
 import {
   ClientStoppedError, CLONE_MODULE, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, MODULES, NOTE_DIVISIONS, indexCatalog, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
@@ -20,6 +23,7 @@ import type { SmartBoxClient } from './protocol/index.js';
 import type { Preset, Settings } from './protocol/messages.js';
 import { chooseCatalog, clearUserCatalog, forLibrary, indexOf, paramName, saveUserCatalog, shippedCatalog, snap, type CatalogFile, type CatalogIndex, type CatalogOrigin, type CatalogParam } from './catalog';
 import { backupFilename, compareBackup, makeBackup, type BackupFile, type CompareRow, type StoredPreset } from './backups';
+import { planRestore, reportFilename, restoreReport, runRestore, summary, writes, type LiveStep, type PlanRow, type RestoreIO, type RestoreMode, type RowResult, type RunResult } from './restore';
 import { moveModule } from './chain';
 import { connectSimulated, connectUsb, ConnectError, midiPermission, watchPedal, type ConnectOptions, type Connection, type PedalWatch } from './device';
 import { presetDiff, type DiffRow } from './diff';
@@ -48,7 +52,9 @@ export type Question =
   | { kind: 'save'; index: number; label: string; name: string; rows: DiffRow[]; answer: (a: { name: string } | null) => void }
   | { kind: 'rename'; index: number; label: string; name: string; answer: (a: { name: string } | null) => void }
   | { kind: 'settings'; changes: SettingChange[]; answer: (a: true | null) => void }
-  | { kind: 'discard'; index: number; label: string; target: string; answer: (a: true | null) => void }
+  | { kind: 'discard'; index: number; label: string; target: string; /** asked before a restore, which selects presets */ restore?: boolean; answer: (a: true | null) => void }
+  /** The plan of a restore is on the screen (`restoreJob`); the answer is the user presets to overwrite. */
+  | { kind: 'restore'; answer: (a: { selected: number[] } | null) => void }
   /** Copy the stored preset `source` onto a user preset the dialog lets the user choose. */
   | { kind: 'copy'; source: number; label: string; name: string; /** the source is the current preset and has unsaved changes, which are not copied */ unsaved: boolean; current: number | null; names: string[]; answer: (a: { destination: number } | null) => void }
   | { kind: 'deleteLoop'; answer: (a: true | null) => void };
@@ -69,6 +75,35 @@ export interface Unreported {
   drums: { editorOpen: boolean | null; playing: boolean | null; rhythm: number | null; volume: number | null };
   /** The looper: the last command sent (not the looper's state), the volumes and the placement as last sent. */
   looper: { lastSent: 'record' | 'play' | 'stop' | 'delete' | null; recordVolume: number | null; playVolume: number | null; placement: 'pre' | 'post' | null };
+}
+
+/** What a restore is asked to do: all 50 user presets are planned unless `indexes` names some. */
+export interface RestoreRequest {
+  mode: RestoreMode;
+  /** For 'backup': the opened backup file. */
+  backup?: BackupFile;
+  filename?: string;
+  /** The user presets to plan, 0-49; all 50 when left out. */
+  indexes?: number[];
+}
+
+/** A restore from the moment its dialog opens: reading for the plan, the plan, the run, the result. */
+export interface RestoreJob {
+  mode: RestoreMode;
+  /** The backup file's name, or '' for a reset to factory. */
+  source: string;
+  phase: 'reading' | 'plan' | 'running' | 'done';
+  rows: PlanRow[];
+  /** While running and afterwards: the user presets that were chosen, in order. */
+  chosen: number[];
+  /** Per preset index: what the run is doing, or its result. */
+  states: Record<number, { working: string } | RowResult>;
+  result: RunResult | null;
+  /** What happened after the run: which preset is selected, what to know. */
+  ending: string[];
+  report: { filename: string; text: string } | null;
+  /** Reading for the plan did not finish. */
+  problem: string;
 }
 
 const nothingSent = (): Unreported => ({
@@ -122,8 +157,23 @@ export class Editor {
   notice = $state('');
   /** Why the client stopped sending (the pedal went silent). */
   stopReason = $state('');
-  /** An answer arrived that this editor did not ask for: another program is probably talking to the pedal. */
+  /**
+   * Messages arrived that no question of this editor explains: an answer to a read it never sent, or an
+   * acknowledgement without a write. Another program is probably talking to the pedal. A late answer to the
+   * editor's own question is not this (`lateAnswers`).
+   */
   foreign = $state(false);
+  /** Late answers to the editor's own questions in this connection (specification 4.1): noted in the log, nothing more. */
+  lateAnswers = $state(0);
+  /** A restore that is open: its plan, its run, its result. Null when none is. */
+  restoreJob = $state.raw<RestoreJob | null>(null);
+  /**
+   * A backup of this pedal was written in this session and the editor has changed nothing stored since, nor has
+   * the pedal reported a save or rename of its own. A restore needs it (SB-030).
+   */
+  backupFresh = $state(false);
+  private restorePedal: StoredPreset[] | null = null;
+  private cancelRestore = false;
   log: LogEntry[] = $state([]);
   question = $state.raw<Question | null>(null);
   /** Values being dragged, by key, shown instead of the pedal's until the write is through. */
@@ -328,12 +378,22 @@ export class Editor {
       client.on('stray', ({ status }: { status: number }) => {
         if (status === 1) return; // expected after a port is opened; the traffic line says so
         this.foreign = true;
-        this.note('An acknowledgement arrived that this editor did not wait for. Another program may be talking to the pedal: close it, two editors at once cannot work.', true);
+        this.note('An acknowledgement arrived although this editor had written nothing. Another program may be writing to the pedal: close it, two editors at once cannot work.', true);
       }),
-      client.on('report', (report: { type: string }) => {
+      // The answer to a question of this editor, after the editor had stopped waiting for it: it asked again and
+      // got both answers, or gave a write up. Expected now and then (specification 4.1); nobody else is involved.
+      client.on('lateAnswer', ({ kind }: { kind: 'read' | 'ack' }) => {
+        this.lateAnswers++;
+        this.note(kind === 'ack'
+          ? 'Late answer: the pedal acknowledged a write after the editor had stopped waiting for it. Ignored; the editor reads back what it writes.'
+          : 'Late answer: the pedal answered a read that the editor had already asked again. The second answer is ignored.');
+      }),
+      client.on('report', (report: { type: string }, context: { duringWrite: boolean }) => {
+        // a save or rename made on the pedal itself: a backup made before it no longer shows what the pedal holds
+        if (report.type === 'changed' && (report as { domain?: number }).domain === 2 && !context.duringWrite) this.backupFresh = false;
         if (!['currentPreset', 'settings', 'names', 'stored', 'irNames', 'cloneNames'].includes(report.type)) return;
         this.foreign = true;
-        this.note('An answer arrived that this editor did not ask for (or no longer waited for). It is ignored. If another program is talking to the pedal, close it.', true);
+        this.note('An answer arrived to a read this editor never sent. It is ignored. Another program is probably reading from the pedal: close it.', true);
       }),
       // the pedal's own word on unsaved changes, and another preset, end what the editor worked out by itself
       client.on('dirty', () => { this.local = null; }),
@@ -375,7 +435,11 @@ export class Editor {
     this.edits = {};
     this.stopReason = '';
     this.foreign = false;
+    this.lateAnswers = 0;
+    this.backupFresh = false;
     this.progress = null;
+    // a restore that was only planned goes with the connection; one that ran keeps its result on the screen
+    if (this.restoreJob && this.restoreJob.phase !== 'running' && this.restoreJob.phase !== 'done') this.restoreJob = null;
     if (conn?.kind === 'usb') this.releasedAt = Date.now();
     return conn;
   }
@@ -601,6 +665,7 @@ export class Editor {
     if (!rows) return false;
     const answer = await this.ask<'save'>({ kind: 'save', index, label: presetLabel(index), name: this.presetName(index), rows });
     if (!answer || !isValidName(answer.name) || this.current !== index) return false;
+    this.backupFresh = false;
     const done = await this.run(`Saving ${presetLabel(index)}`, (client) => client.savePreset(index, answer.name, { confirm: true }));
     if (done === undefined) return false;
     this.local = null; // stored and live are the same now
@@ -614,6 +679,7 @@ export class Editor {
     if (!this.storable || index === null) return false;
     const answer = await this.ask<'rename'>({ kind: 'rename', index, label: presetLabel(index), name: this.presetName(index) });
     if (!answer || !isValidName(answer.name) || answer.name === this.presetName(index) || this.current !== index) return false;
+    this.backupFresh = false;
     const done = await this.run(`Renaming ${presetLabel(index)}`, (client) => client.renamePreset(index, answer.name, { confirm: true }));
     return done !== undefined;
   }
@@ -632,6 +698,7 @@ export class Editor {
     const { destination } = answer;
     if (!Number.isInteger(destination) || destination < 0 || destination >= USER_PRESET_COUNT || destination === source) return false;
     const target = presetLabel(destination);
+    this.backupFresh = false;
     const done = await this.run(`Copying ${label} onto ${target}`, (client) => client.copyPreset(destination, source, { confirm: true }));
     if (done === undefined) return false;
     this.note(`Copied ${label} onto ${target}; the preset names were read again.`);
@@ -897,7 +964,187 @@ export class Editor {
     const created = new Date();
     const backup = makeBackup(presets, { created, app: APP_VERSION, firmware: this.settings?.firmwareText ?? null });
     this.note(`Backup: read ${presets.length} presets from the pedal.`);
+    this.backupFresh = true;
     return { filename: backupFilename(created), backup };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Restore (SB-028): user presets back to a backup file, or to the factory presets of the same number
+
+  /**
+   * Plans a restore, shows the plan, and after the dialog's yes runs it. Before the yes only reads are sent: the
+   * 100 stored presets, for the plan and for the backup the dialog asks for. The yes names how many presets are
+   * overwritten; the copies, saves and renames of the run are the only messages that overwrite anything, and
+   * each is read back. The first thing that does not fit ends the run, and the pedal is left as it is.
+   */
+  async restore(request: RestoreRequest): Promise<boolean> {
+    const client = this.conn?.client;
+    if (!client || !this.ready || this.restoreJob || this.progress) return false;
+    if (request.mode === 'backup' && !request.backup) return false;
+    // a restore selects presets, which discards unsaved changes: settle whether there are any, and ask
+    if (this.dirty === null) await this.unsavedChanges();
+    if (this.dirty && this.current !== null) {
+      const ok = await this.ask<'discard'>({ kind: 'discard', index: this.current, label: presetLabel(this.current), target: 'a restore', restore: true });
+      if (!ok) return false;
+    }
+    if (this.conn?.client !== client || !this.ready) return false;
+    const job: RestoreJob = { mode: request.mode, source: request.filename ?? '', phase: 'reading', rows: [], chosen: [], states: {}, result: null, ending: [], report: null, problem: '' };
+    const show = (change: Partial<RestoreJob>) => {
+      Object.assign(job, change);
+      if (this.restoreJob) this.restoreJob = { ...job };
+    };
+    this.restoreJob = { ...job };
+    this.cancelRestore = false;
+    const pedal = await this.readAllPresets('Reading the pedal’s presets for the plan');
+    if (!this.restoreJob) return false; // closed or disconnected meanwhile
+    if (!pedal) {
+      show({ problem: this.stopReason ? 'The pedal stopped answering while its presets were read. Nothing was written.' : 'Reading the presets was not finished. Nothing was written.' });
+      return false;
+    }
+    this.restorePedal = pedal;
+    const indexes = request.indexes ?? Array.from({ length: USER_PRESET_COUNT }, (_, i) => i);
+    show({ phase: 'plan', rows: planRestore(request.mode, indexes, pedal, request.backup?.presets ?? null, this.index) });
+
+    const answer = await this.ask<'restore'>({ kind: 'restore' });
+    if (!answer || !this.backupFresh || this.conn?.client !== client || !this.ready) return this.endRestore();
+    const chosen = job.rows.filter((row) => answer.selected.includes(row.index));
+    if (!chosen.some(writes)) return this.endRestore();
+
+    const started = new Date();
+    const original = this.current;
+    const stats = { ...client.stats };
+    show({ phase: 'running', chosen: chosen.map((row) => row.index) });
+    this.note(`Restore: ${chosen.filter(writes).length} user ${chosen.filter(writes).length === 1 ? 'preset' : 'presets'} will be overwritten (${request.mode === 'factory' ? 'reset to factory' : `from ${job.source}`}).`);
+    this.backupFresh = false; // from here on the backup is of what the pedal held before
+    // what a failed read-back of the library says; the run reads the stored preset itself and judges it
+    const complaint = async (send: Promise<unknown>) => {
+      try {
+        await send;
+        return null;
+      } catch (e) {
+        if (e instanceof VerifyError) return e.message;
+        throw e;
+      }
+    };
+    // a connection that was lost or closed sends nothing more (SB-015): every call of the run checks first
+    const here = () => {
+      if (this.conn?.client !== client) throw new Error('the pedal is no longer connected');
+    };
+    const io: RestoreIO = {
+      readStored: async (index) => (here(), client.readStored(index)),
+      readLive: async () => (here(), (await client.readLive()).live),
+      select: async (index) => (here(), (await client.selectPreset(index)).live),
+      write: async (step) => (here(), this.liveStep(client, step)),
+      copy: async (destination, source) => (here(), complaint(client.copyPreset(destination, source, { confirm: true }))),
+      save: async (index, name) => (here(), complaint(client.savePreset(index, name, { confirm: true }))),
+      rename: async (index, name) => (here(), complaint(client.renamePreset(index, name, { confirm: true }))),
+      answering: () => this.conn?.client === client && client.state !== 'stopped',
+    };
+    const result = await runRestore(chosen, io, this.index, {
+      cancelled: () => this.cancelRestore,
+      progress: (index, state, stage) => {
+        show({ states: { ...job.states, [index]: state === 'working' ? { working: stage ?? '' } : state } });
+        if (state !== 'working' && state.outcome !== 'unchanged' && state.outcome !== 'not-done') this.note(`Restore ${state.label}: ${state.detail}`, state.outcome === 'failed' || state.outcome === 'skipped');
+      },
+    });
+
+    // Afterwards: the preset that was current before is selected again, so that the pedal plays what is stored
+    // there now. Not after a stop: then the pedal is left exactly as it is.
+    const ending: string[] = [];
+    const connected = this.conn?.client === client;
+    if (result.stopped) {
+      ending.push('The run stopped early; the editor sent nothing more and selected nothing.');
+      if (connected && client.state !== 'stopped') ending.push(`The current preset is ${client.shadow.currentPreset === null ? 'not known' : presetLabel(client.shadow.currentPreset)}.`);
+    } else if (original !== null && connected) {
+      const label = presetLabel(original);
+      try {
+        await client.selectPreset(original);
+        const restored = result.rows.some((r) => r.index === original && r.persistent > 0);
+        ending.push(restored
+          ? `${label}, the preset that was current before, is selected again. It was restored, so the pedal now plays the restored sound.`
+          : `${label}, the preset that was current before, is selected again; it was not changed by this run.`);
+      } catch (e) {
+        ending.push(`Selecting ${label} again, the preset that was current before, did not work: ${errorText(e)}`);
+      }
+    }
+    if (connected) {
+      this.local = null;
+      this.sync();
+    }
+    const connection: string[] = [];
+    const more = (key: 'lateAcks' | 'retriedReads' | 'lateAnswers', text: string) => {
+      const n = (client.stats[key] ?? 0) - (stats[key] ?? 0);
+      if (n > 0) connection.push(`${n} × ${text}`);
+    };
+    more('lateAcks', 'an acknowledgement was late and arrived with the next answer; the editor waited and went on.');
+    more('retriedReads', 'an answer was incomplete or missing; the editor asked once more.');
+    more('lateAnswers', 'a late answer arrived after the editor had asked again; it was ignored.');
+    const text = restoreReport({ mode: request.mode, source: job.source, started, app: APP_VERSION, firmware: this.settings?.firmwareText ?? null, device: this.deviceName || 'not connected', ending, connection }, result);
+    show({ phase: 'done', result, ending: [...ending, ...connection], report: { filename: reportFilename(started), text } });
+    this.note(`Restore finished. ${summary(result)}${result.stopped ? ` It stopped at ${result.stopped.label}: ${result.stopped.message}` : ''}`, !!result.stopped);
+    return !result.stopped;
+  }
+
+  private endRestore(): false {
+    this.restoreJob = null;
+    this.restorePedal = null;
+    return false;
+  }
+
+  /** One live write of a rebuild, through the library's client: checked there, acknowledged, read back where it says. */
+  private async liveStep(client: SmartBoxClient, step: LiveStep): Promise<Preset | null> {
+    switch (step.kind) {
+      case 'chain': return client.setChain(step.order);
+      case 'module': return client.setModule(step.module, step.on);
+      case 'amp': return client.setAmpMode(step.clone);
+      case 'effect': return client.setEffect(step.module, step.effect);
+      // a Sync switch replaces the value it governs: the library reads the live sound after it
+      case 'parameter': return (await client.setParameter(step.module, step.parameter, step.value, { readBack: step.isSwitch })).live;
+      case 'volume': return client.setPresetVolume(step.value, { readBack: false });
+      case 'tempo': return client.setTempo(step.value, { readBack: false });
+      default: return client.assignFootswitch(step.footswitch, step.module, step.assigned, { readBack: false });
+    }
+  }
+
+  /**
+   * The presets read for the plan as a backup file: what the pedal holds before the restore, without reading it
+   * a second time. Writing it is what lets the restore start.
+   */
+  restoreBackup(): { filename: string; backup: BackupFile } | null {
+    if (!this.restorePedal || this.restoreJob?.phase !== 'plan') return null;
+    const created = new Date();
+    const backup = makeBackup(this.restorePedal, { created, app: APP_VERSION, firmware: this.settings?.firmwareText ?? null });
+    this.backupFresh = true;
+    this.note('Backup: the presets read for the restore plan were saved as a backup file.');
+    return { filename: backupFilename(created), backup };
+  }
+
+  /** Stop a running restore after the preset that is under way. */
+  stopRestore() {
+    this.cancelRestore = true;
+  }
+
+  /** Close the restore dialog. A plan that was not confirmed is dropped; a run cannot be closed away. */
+  closeRestore() {
+    const job = this.restoreJob;
+    if (!job || job.phase === 'running') return;
+    if (job.phase === 'reading') this.stopReading();
+    if (this.question?.kind === 'restore') this.question.answer(null);
+    this.endRestore();
+  }
+
+  /**
+   * After a restore that stopped in the middle of a rebuild: select the current preset again, which loads what is
+   * stored and discards the live changes the run had made. The user's click is the decision.
+   */
+  async discardAfterRestore(): Promise<boolean> {
+    const index = this.current;
+    if (index === null) return false;
+    const done = await this.run(`Selecting ${presetLabel(index)} again`, (client) => client.selectPreset(index));
+    if (done === undefined) return false;
+    this.local = null;
+    this.sync();
+    return true;
   }
 
   /** A backup against what the pedal holds now. */

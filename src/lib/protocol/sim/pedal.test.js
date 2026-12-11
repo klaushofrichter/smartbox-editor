@@ -4,7 +4,7 @@ import { SimulatedPedal, createFactoryState, LONG_ANSWER_FRAMES } from './pedal.
 import { FakeClock } from '../testkit/clock.js';
 import { inventedCatalog, M } from '../testkit/fixtures.js';
 import { decodeFrame, encodeFrame, Assembler } from '../framing.js';
-import { parsePedalMessage } from '../messages.js';
+import { parsePedalMessage, build } from '../messages.js';
 import { fromHex, hexBytes, u32, f32 } from '../bytes.js';
 
 /** A simulated pedal on a fake clock, with a bare host that frames messages itself and logs what comes back. */
@@ -591,4 +591,82 @@ test('without a catalogue the simulated pedal stores values as written and knows
   const buffer = await live();
   assert.equal(buffer.values[M.NR][0], 250);
   assert.equal(buffer.effects[M.NR], 0x12345);
+});
+
+// --- what restoring a preset relies on, and faults at a chosen step ---------------------------------------------------
+
+test('fault: a late answer leaves after its delay, and asking again meanwhile breaks no rule', async () => {
+  const { pedal, frames, clock } = bench();
+  const wire = (text) => encodeFrame({ count: 1, index: 0, data: fromHex(text) });
+  pedal.faults.delayNextAnswer(1500);
+  pedal.send(wire('12 43'));
+  await clock.advance(1400);
+  assert.equal(frames.length, 0);
+  pedal.send(wire('12 43'));
+  await clock.advance(50);
+  assert.equal(frames.length, 0, 'the pedal sends one message after the other: the second answer follows the late one');
+  await clock.drain();
+  assert.equal(frames.length, 2);
+  assert.deepEqual(pedal.faultLog, ['late answer']);
+  assert.deepEqual(pedal.ruleBreaks, []);
+});
+
+test('faults.when injects a fault at the nth message with an opcode: held, lost start, late, silent before and after', async () => {
+  const { pedal, hex, ask, frames } = bench();
+  pedal.faults.when(0x1149, 'holdAck', 2);
+  assert.deepEqual(await hex('11 49 00 00 00 00 00 00 00 00'), [DIRTY, ACK]);
+  assert.deepEqual(await hex('11 49 00 00 00 00 01 00 00 00'), []);
+  assert.deepEqual(await hex('12 43'), [ACK, '12 43 00 00']);
+  pedal.faults.when(0x124f, 'dropStart');
+  frames.length = 0;
+  assert.deepEqual(await ask('12 4F 03 00 00 00'), []);
+  assert.equal(frames.length, 25);
+  assert.equal((await ask('12 4F 03 00 00 00')).length, 1);
+  assert.deepEqual(pedal.faults.pending(), { heldAcks: 0, lostStarts: 0, when: 0 });
+  assert.throws(() => pedal.faults.when(0x1243, 'explode'), RangeError);
+
+  // silent before: the copy is not carried out
+  const before = bench();
+  before.pedal.faults.when(0x114b, 'silent');
+  before.pedal.presets[3].preset.volume = 1;
+  assert.deepEqual(await before.hex('11 4B 03 00 35 00'), []);
+  assert.equal(before.pedal.presets[3].preset.volume, 1);
+  assert.deepEqual(await before.hex('12 43'), []);
+  // silent after: carried out, never answered
+  const after = bench();
+  after.pedal.faults.when(0x114b, 'silentAfter');
+  after.pedal.presets[3].preset.volume = 1;
+  assert.deepEqual(await after.hex('11 4B 03 00 35 00'), []);
+  assert.deepEqual(after.pedal.presets[3], after.pedal.presets[53]);
+  assert.deepEqual(await after.hex('12 43'), []);
+  assert.deepEqual(after.pedal.faultLog, ['silent after carrying the message out']);
+});
+
+test('restore: copy, save and select change exactly what they say; slots an effect does not use are kept, by assumption', async () => {
+  const { pedal, hex } = bench();
+  // a left-over value in a slot the effect of FX1 does not use
+  pedal.presets[2].preset.values[1][6] = 77;
+  await hex('11 43 02 00 00 00');
+  assert.equal(pedal.live.values[1][6], 77, 'selecting loads the stored record as it is');
+  const effects = inventedCatalog.modules[1].effects;
+  const other = effects.find((e) => e.id !== pedal.live.effects[1]);
+  await hex(build.setEffect(1, other.id));
+  assert.equal(pedal.live.values[1][6], 77, 'ASSUMPTION: an effect select leaves the slots the new effect does not use');
+  for (const p of other.params) assert.equal(pedal.live.values[1][p.id], p.default);
+  await hex(build.savePreset(2, 'Kept', { confirm: true }));
+  assert.equal(pedal.presets[2].preset.values[1][6], 77, 'ASSUMPTION: a save stores unused slots as the live buffer holds them');
+  assert.deepEqual(pedal.presets[2].preset.section4, [1, 1]);
+  // a user preset as the source of a copy
+  await hex('11 4B 05 00 02 00');
+  assert.deepEqual(pedal.presets[5], pedal.presets[2]);
+
+  // the alternatives: both clear what the effect does not use
+  const strict = bench({ assumptions: { saveKeepsUnusedSlots: false, effectSelectKeepsOtherSlots: false } });
+  strict.pedal.presets[2].preset.values[1][6] = 77;
+  await strict.hex('11 43 02 00 00 00');
+  await strict.hex(build.savePreset(2, 'Cleared', { confirm: true }));
+  assert.equal(strict.pedal.presets[2].preset.values[1][6], 0);
+  strict.pedal.live.values[1][6] = 55;
+  await strict.hex(build.setEffect(1, other.id));
+  assert.equal(strict.pedal.live.values[1][6], 0);
 });

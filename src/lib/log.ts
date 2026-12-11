@@ -54,6 +54,7 @@ export function describeHostMessage(d: Uint8Array): string {
       case 0x1117: return `WRITE SETTING (stored on the pedal): expression pedal target ${d[3]}`;
       case 0x114a: return `SAVE (stored on the pedal): live buffer to ${label(u32(d, 2))} as "${nameIn(d, 6, 16)}"`;
       case 0x114c: return `RENAME (stored on the pedal): ${label(u32(d, 2))} to "${nameIn(d, 6, 16)}"`;
+      case 0x114b: return `COPY (stored on the pedal): ${label(d[4] | (d[5] << 8))} onto ${label(d[2] | (d[3] << 8))}, name included`;
       default: return 'message';
     }
   } catch {

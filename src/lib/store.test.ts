@@ -634,7 +634,7 @@ describe('writes that overwrite stored data wait for the dialog', () => {
   });
 
   test('the confirm flag appears in the store only, after a question', () => {
-    const METHODS = ['async save()', 'async rename()', 'async copy(', 'async deleteLoop()', 'async writeSettings('];
+    const METHODS = ['async save()', 'async rename()', 'async copy(', 'async deleteLoop()', 'async writeSettings(', 'async restore('];
     const files: string[] = [];
     (function walk(dir: string) {
       for (const entry of readdirSync(dir)) {
@@ -656,8 +656,8 @@ describe('writes that overwrite stored data wait for the dialog', () => {
         expect(confirms, file).toEqual([]);
         continue;
       }
-      expect(confirms).toHaveLength(7);
-      // each of the five methods that carry the flag asks first and returns on "no" before it reaches the flag
+      expect(confirms).toHaveLength(10);
+      // each of the six methods that carry the flag asks first and returns on "no" before it reaches the flag
       for (const method of METHODS) {
         const body = text.slice(text.indexOf(method), text.indexOf('\n  }\n', text.indexOf(method)));
         expect(body.indexOf('await this.ask<'), method).toBeGreaterThan(0);
@@ -760,7 +760,27 @@ describe('when the connection misbehaves', () => {
     for (const wire of encodeMessage(Uint8Array.of(0x12, 0x43, 0x07, 0x00))) editor.client!.receive(wire);
     await until(() => editor.foreign, 'the note about the other program');
     expect(editor.current).toBe(0); // not taken as news about this pedal's state
-    expect(editor.log.at(-1)?.text).toMatch(/did not ask for/);
+    expect(editor.log.at(-1)?.text).toMatch(/to a read this editor never sent/);
+    expect(editor.lateAnswers).toBe(0);
+  });
+
+  test('a late answer to a read the editor asked again is noted as late, not as another program', async () => {
+    // seen on a pedal: the first answer to 12 43 came 1.5 s late, the editor had asked again, both answers arrived
+    pedal.faults.when(0x1243, 'delay', 1, FAST.read + FAST.retryDelay + 30);
+    await editor.select(4);
+    await until(() => editor.lateAnswers > 0, 'the late answer');
+    await tick(50);
+    expect(editor.current).toBe(4);
+    expect(editor.foreign).toBe(false);
+    expect(editor.notice).toBe('');
+    expect(editor.log.filter((e) => /^Late answer: the pedal answered a read that the editor had already asked again/.test(e.text))).toHaveLength(1);
+    expect(editor.log.some((e) => /Another program|never sent/.test(e.text))).toBe(false);
+    expect(pedal.faultLog).toEqual(['late answer']);
+    // an acknowledgement nobody wrote for is still somebody else's
+    const { encodeMessage } = await import('./protocol/index.js');
+    for (const wire of encodeMessage(Uint8Array.of(0x14, 0x08, 0x00))) editor.client!.receive(wire);
+    expect(editor.foreign).toBe(true);
+    expect(editor.log.at(-1)?.text).toMatch(/although this editor had written nothing/);
   });
 
   test('a damaged frame is ignored and logged', async () => {

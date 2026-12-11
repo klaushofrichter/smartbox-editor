@@ -9,6 +9,7 @@
   import FootswitchPanel from './components/FootswitchPanel.svelte';
   import ModulePanel from './components/ModulePanel.svelte';
   import QuestionDialog from './components/QuestionDialog.svelte';
+  import RestoreDialog from './components/RestoreDialog.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
   import SliderRow from './components/SliderRow.svelte';
   import ToolsPanel from './components/ToolsPanel.svelte';
@@ -206,7 +207,10 @@
       {/if}
     </Dialog>
   {/if}
-  {#if editor.question}
+  {#if editor.restoreJob}
+    <RestoreDialog job={editor.restoreJob} />
+  {/if}
+  {#if editor.question && editor.question.kind !== 'restore'}
     {#key editor.question}
       <QuestionDialog question={editor.question} onbackup={backUpFirst} />
     {/key}
@@ -243,9 +247,9 @@
   {#if editor.foreign}
     <div class="banner-box info" role="status">
       <div>
-        <strong>Another program seems to be talking to the pedal.</strong> An answer arrived that this editor did not ask
-        for; it was ignored. Two editors on the same pedal confuse each other: close the other one. Details are in the
-        activity log.
+        <strong>Another program seems to be talking to the pedal.</strong> A message arrived that nothing this editor
+        sent explains: an answer to a read it never asked for, or an acknowledgement without a write. It was ignored.
+        Two editors on the same pedal confuse each other: close the other one. Details are in the activity log.
       </div>
       <button class="btn" onclick={() => (editor.foreign = false)}>OK</button>
     </div>
@@ -279,6 +283,9 @@
                     <span class="plabel">{presetLabel(i)}</span> {editor.presetName(i)}{#if i === editor.current && editor.dirty}<span aria-hidden="true"> *</span><span class="sr-only"> (unsaved changes)</span>{/if}
                   </button>
                   <button class="copy" title="Copy {presetLabel(i)} onto a user preset on the pedal" disabled={!editor.ready} onclick={() => editor.copy(i)}>Copy <span class="sr-only">{presetLabel(i)} </span>to…</button>
+                  {#if i < USER_PRESET_COUNT}
+                    <button class="copy" title="Reset {presetLabel(i)} to the factory preset {presetLabel(i + USER_PRESET_COUNT)}" disabled={!editor.ready} onclick={() => editor.restore({ mode: 'factory', indexes: [i] })}>Reset<span class="sr-only">{' '}{presetLabel(i)} to factory…</span><span aria-hidden="true">…</span></button>
+                  {/if}
                 </li>
               {/each}
             </ol>

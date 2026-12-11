@@ -121,6 +121,23 @@ test('the questions before copying a preset and deleting the loop', async ({ pag
   await expectAccessible(page);
 });
 
+test('restore: the plan and the result', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
+  await page.getByRole('button', { name: 'Increase Preset volume' }).click();
+  await page.getByRole('button', { name: 'Save preset' }).click();
+  await page.getByRole('dialog', { name: 'Save P01' }).getByRole('button', { name: 'Save to P01' }).click();
+  await page.getByRole('button', { name: 'Backups' }).click();
+  await page.getByRole('dialog', { name: 'Backups' }).getByRole('button', { name: 'Reset user presets to factory…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Reset user presets to factory' });
+  await expect(dialog.getByTestId('restore-summary')).toBeVisible({ timeout: 20_000 });
+  await expectAccessible(page); // the plan: 50 rows, a checkbox, the backup that is still missing
+  await Promise.all([page.waitForEvent('download'), dialog.getByRole('button', { name: 'Back up first' }).click()]);
+  await expectAccessible(page);
+  await dialog.getByRole('button', { name: 'Overwrite 1 preset on the pedal' }).click();
+  await expect(dialog.getByTestId('restore-outcome')).toContainText('Done.', { timeout: 20_000 });
+  await expectAccessible(page); // the result list
+});
+
 test('the terms of use', async ({ page }) => {
   await page.goto('./terms.html');
   await expect(page.getByRole('heading', { name: 'Terms of use', level: 1 })).toBeVisible();

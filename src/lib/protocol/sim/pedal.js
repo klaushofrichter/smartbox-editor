@@ -27,7 +27,18 @@
 //
 // Assumptions where the hardware's behaviour is not established are marked ASSUMPTION below.
 //
-// Faults (specification 4.1): `faults.holdNextAck()`, `faults.dropStartOfNextLongAnswer()`, `faults.goSilent()`.
+// Faults (specification 4.1): `faults.holdNextAck()`, `faults.dropStartOfNextLongAnswer()`, `faults.goSilent()`,
+// `faults.delayNextAnswer(ms)` (a late answer), and `faults.when(opcode, fault, nth)`, which injects one of them
+// when a given message arrives, so that a test can hit one step of a longer run.
+//
+// What restoring a preset relies on, and where it comes from: a copy (11 4B) and a save (11 4A) each change one
+// stored record with one message; selecting a preset (11 43) loads the stored record into the live buffer;
+// selecting an effect (11 47) brings its defaults; every stored record ends with section 0004 = 1, 1 (8.7).
+// Two things are modelled without evidence and can be switched with `assumptions` to see that a client does not
+// depend on them: a save stores the slots the effects do not use as the live buffer holds them
+// (`saveKeepsUnusedSlots`), and selecting another effect leaves the module's slots the new effect does not use
+// (`effectSelectKeepsOtherSlots`; section 7 says so for the cases seen, the hardware session counts it as untested
+// for restoring). A client must read back and compare instead of relying on either.
 //
 // The simulated pedal refuses every never-send message and records it in `rejected`, so a test can assert that
 // nothing dangerous was ever emitted: `assert.deepEqual(pedal.dangerous, [])`.
@@ -113,8 +124,12 @@ export class SimulatedPedal {
    * @param {{ setTimeout: Function, clearTimeout: Function, now: () => number }} [options.timers]
    * @param {number} [options.frameInterval] milliseconds between frames (the hardware: about 1)
    * @param {'before' | 'after'} [options.heldAckPosition] where a held acknowledgement lands relative to the next answer
+   * @param {{ saveKeepsUnusedSlots?: boolean, effectSelectKeepsOtherSlots?: boolean }} [options.assumptions]
+   *   behaviour that is not established on the hardware (both default to true); false models the alternative:
+   *   a save stores 0 in every slot the module's effect does not use, an effect select sets them to 0
    */
-  constructor({ deliver, catalog, state, timers, frameInterval = 1, heldAckPosition = 'before' } = {}) {
+  constructor({ deliver, catalog, state, timers, frameInterval = 1, heldAckPosition = 'before', assumptions = {} } = {}) {
+    this.assumptions = { saveKeepsUnusedSlots: true, effectSelectKeepsOtherSlots: true, ...assumptions };
     this._deliver = deliver ?? (() => {});
     this.catalog = catalog ? indexCatalog(catalog) : null;
     this._timers = timers ?? { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (id) => clearTimeout(id), now: () => Date.now() };
@@ -158,6 +173,10 @@ export class SimulatedPedal {
     this._held = [];
     this._holdAcks = 0;
     this._dropStart = 0;
+    this._delayAnswer = 0;
+    /** @type {{ opcode: number, fault: string, left: number, ms: number }[]} */
+    this._when = [];
+    this._silentAfterAnswer = false;
     this._lastTap = null;
     this._tempoHigh = 0;
 
@@ -169,8 +188,27 @@ export class SimulatedPedal {
       dropStartOfNextLongAnswer: (count = 1) => { this._dropStart += count; },
       /** The pedal answers nothing more, and sends nothing, until `wake()`. What it receives is still recorded. */
       goSilent: () => { this._silent = true; this.faultLog.push('silent'); },
+      /**
+       * The answer to the next read starts `ms` late (section 4.1: an answer was seen 1.5 s late). A client that
+       * asks again in the meantime gets both answers.
+       */
+      delayNextAnswer: (ms = 1500) => { this._delayAnswer = ms; },
+      /**
+       * Injects a fault when the `nth` host message with this opcode (0x114A, 0x124F, ...) arrives, counted from
+       * now. `fault`:
+       * - 'holdAck': the acknowledgement of that write is held (as `holdNextAck`);
+       * - 'dropStart': the answer to that read loses its first two frames (as `dropStartOfNextLongAnswer`);
+       * - 'delay': the answer to that read is `ms` late (as `delayNextAnswer`; 1.5 s unless given);
+       * - 'silent': the pedal goes silent before it handles the message, which is not carried out;
+       * - 'silentAfter': the pedal carries the message out and goes silent without answering it.
+       * @param {number} opcode @param {'holdAck' | 'dropStart' | 'delay' | 'silent' | 'silentAfter'} fault @param {number} [nth] @param {number} [ms]
+       */
+      when: (opcode, fault, nth = 1, ms = 1500) => {
+        if (!['holdAck', 'dropStart', 'delay', 'silent', 'silentAfter'].includes(fault)) throw new RangeError(`unknown fault ${fault}`);
+        this._when.push({ opcode, fault, left: nth, ms });
+      },
       /** Faults asked for that have not happened yet. */
-      pending: () => ({ heldAcks: this._holdAcks, lostStarts: this._dropStart }),
+      pending: () => ({ heldAcks: this._holdAcks, lostStarts: this._dropStart, when: this._when.length }),
       /** Ends the silence, as reopening the MIDI port did; held acknowledgements are gone. */
       wake: () => { this._silent = false; this._held = []; this._cursor = 0; this._answerUntil = 0; },
     };
@@ -301,8 +339,24 @@ export class SimulatedPedal {
   /** The answer to a host message: held acknowledgements travel with it. */
   _answer(messages) {
     const held = this._held.splice(0);
+    if (this._delayAnswer > 0) {
+      // A late answer: it leaves after the delay. The host may ask again meanwhile (rule 2), which is no breach
+      // of rule 1, so the time until this answer is out does not count as "an answer is under way".
+      const now = this._timers.now();
+      this._cursor = Math.max(now, this._cursor) + this._delayAnswer;
+      this._delayAnswer = 0;
+      this.faultLog.push('late answer');
+      this._out(this.heldAckPosition === 'before' ? [...held, ...messages] : [...messages, ...held]);
+      this._answerUntil = now;
+      this._lateUntil = this._cursor;
+      return;
+    }
+    // Answers queue behind a late one. A host that already has its answer (the late one, which it took for the
+    // answer to its second request) may go on: until the late answer's backlog is out, rule 1 is not checked.
+    const behindLate = this._timers.now() < (this._lateUntil ?? 0);
     this._out(this.heldAckPosition === 'before' ? [...held, ...messages] : [...messages, ...held]);
-    this._answerUntil = this._cursor;
+    this._answerUntil = behindLate ? this._timers.now() : this._cursor;
+    if (behindLate) this._lateUntil = this._cursor;
   }
 
   /** Reports, then the acknowledgement of a host write, or nothing yet when the acknowledgement is held. */
@@ -357,6 +411,9 @@ export class SimulatedPedal {
   _applyEffect(module, effect) {
     if (this.live.effects[module] === effect) return false; // selecting the effect it already has changes nothing
     this.live.effects[module] = effect;
+    // ASSUMPTION for restoring (see the head of this file): the slots the new effect does not use keep what they
+    // held. With `assumptions.effectSelectKeepsOtherSlots` false they become 0 instead.
+    if (!this.assumptions.effectSelectKeepsOtherSlots) this.live.values[module].fill(0);
     for (const p of this.catalog?.effect(module, effect)?.params ?? []) this.live.values[module][p.id] = p.default;
     return true;
   }
@@ -449,6 +506,24 @@ export class SimulatedPedal {
       if (this._timers.now() < this._answerUntil) this.ruleBreaks.push({ rule: 1, bytes: Array.from(frame.data) });
       if (this._held.length && !(frame.data[0] === 0x12 && frame.data[1] === 0x43)) this.ruleBreaks.push({ rule: 3, bytes: Array.from(frame.data) });
       if (this._silent) continue;
+      const opcode = (frame.data[0] << 8) | frame.data[1];
+      const due = this._when.find((w) => w.opcode === opcode);
+      if (due && --due.left <= 0) {
+        this._when.splice(this._when.indexOf(due), 1);
+        if (due.fault === 'holdAck') this._holdAcks++;
+        else if (due.fault === 'dropStart') this._dropStart++;
+        else if (due.fault === 'delay') this._delayAnswer = due.ms;
+        else if (due.fault === 'silent') {
+          this.faults.goSilent();
+          continue;
+        } else {
+          // carried out, never answered
+          this._silent = true;
+          this.faultLog.push('silent after carrying the message out');
+          this._onMessage(frame.data);
+          continue;
+        }
+      }
       this._onMessage(frame.data);
     }
   }
@@ -579,7 +654,18 @@ export class SimulatedPedal {
         const name = String.fromCharCode(...field.subarray(0, end));
         const reports = [];
         if (save) {
-          this.presets[index] = { name, preset: { ...clone(this.live), section4: [1, 1] } };
+          // Section 0004 is 1, 1 in every stored preset seen, a saved one included (8.7).
+          // ASSUMPTION for restoring: the record holds the live buffer as it is, slots the effects do not use
+          // included (the saves on the hardware were compared with presets that had none). With
+          // `assumptions.saveKeepsUnusedSlots` false those slots are stored as 0.
+          const stored = { ...clone(this.live), section4: [1, 1] };
+          if (!this.assumptions.saveKeepsUnusedSlots && this.catalog) {
+            stored.values = stored.values.map((slots, m) => {
+              const used = this.catalog.effect(m, stored.effects[m])?.params.map((p) => p.id);
+              return used ? slots.map((v, k) => (used.includes(k) ? v : 0)) : slots;
+            });
+          }
+          this.presets[index] = { name, preset: stored };
           // ASSUMPTION: saving to another slot than the current one leaves the change mark as it is.
           if (index === this.current && this.dirty) {
             this.dirty = false;
@@ -603,6 +689,7 @@ export class SimulatedPedal {
         // The stored record and the directory entry change; the live buffer, the current preset and the change
         // mark do not, and the acknowledgement comes alone: no 12 1B 02 (section 9, with a destination that was
         // not current). ASSUMPTION: the same when the destination is the current preset, which was not tried.
+        // ASSUMPTION: a user preset as the source copies like a factory preset (only factory sources were tried).
         this.presets[destination] = clone(this.presets[source]);
         return this._acknowledge();
       }
