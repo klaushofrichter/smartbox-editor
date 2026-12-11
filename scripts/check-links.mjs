@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 
 const source = readFileSync(new URL('../src/lib/links.ts', import.meta.url), 'utf8');
-const urls = [...source.matchAll(/'(https:\/\/[^']+)'/g)].map((m) => m[1]).filter((url) => !url.includes('klaushofrichter.github.io'));
+const urls = [...source.matchAll(/'(https:\/\/[^']+)'/g)].map((m) => m[1]).filter((url) => new URL(url).hostname !== 'klaushofrichter.github.io');
 if (urls.length < 2) throw new Error('src/lib/links.ts lists fewer links than expected');
 
 let failed = 0;

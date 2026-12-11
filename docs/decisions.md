@@ -62,3 +62,7 @@ that acts on them.
   tap away; Lighthouse's mobile runs therefore measure that notice and the terms, and the editor itself is measured
   with Lighthouse's desktop settings. CodeQL results are not uploaded; `.github/scripts/codeql-gate.sh` fails the
   check on any finding that is not listed in `.github/codeql-accepted.tsv`.
+- **SB-013 · 2026-12-11 · Claude** — One CodeQL finding is accepted in `.github/codeql-accepted.tsv`:
+  `js/prototype-polluting-assignment` in `src/lib/protocol/client.js` (`values[module][parameter] = …`). Both indexes
+  are whole numbers by then, because the message builder that runs first refuses anything else; the file is the
+  library's copy and is not edited here. To be removed from the list when the library carries an explicit check.
