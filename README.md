@@ -21,16 +21,16 @@ effect and parameter names are those of their owners and are used only to descri
 risk, without any warranty: see the [terms of use](TERMS.md).
 
 **Hardware status.** The messages the editor uses were verified on a Smart Box (firmware V1.0.5) by a native
-program. On 11 December 2026 the editor itself (versions 2026.12.10.2 and 2026.12.11.1, in Chrome on a Mac) was run
-on a pedal twice: connecting, also by itself when the page opens, following the pedal (a footswitch, preset changes,
-a knob turned by hand), the self-test's reads, selecting presets, preset volume, modules, an effect and a parameter
-with the catalogue, chain order, save and rename through the dialogs, a global setting through the settings panel,
-a backup of all 100 presets, and the tuner, looper-screen and drum buttons all worked, each write acknowledged and
-read back. **Plugging the pedal in again** works, but the pedal can stop answering after a replug until it is
+program. On 11 December 2026 the editor itself (versions 2026.12.10.2 to 2026.12.11.3, in Chrome on a Mac) was run
+on a pedal three times: connecting, also by itself when the page opens, following the pedal (a footswitch, preset
+changes, a knob turned by hand), the self-test's reads, selecting presets, preset volume, modules, an effect and a
+parameter with the catalogue, chain order, footswitch assignment, save and rename through the dialogs, a global
+setting through the settings panel, a backup of all 100 presets, the tuner and looper-screen buttons, and the drum
+machine (editor, play and stop, metronome type, volume) all worked, each write acknowledged and read back. **Plugging the pedal in again** works, but the pedal can stop answering after a replug until it is
 switched off and on (seen once in two): see [If the pedal stops answering](#if-the-pedal-stops-answering).
-**Tried only against a simulated pedal so far:** copying a preset, the looper controls, drum rhythm and volume with
-the drum editor closed, footswitch assignment, and the three states of the unsaved-changes button. The About panel
-shows the current status in detail.
+**Tried only against a simulated pedal so far:** restoring presets (to a backup file, or to factory), copying a
+preset, the looper controls, reading the settings again after a change made on the pedal by hand, and the three
+states of the unsaved-changes button. The About panel shows the current status in detail.
 
 ![The editor: preset list, signal chain, preset volume and tempo, and the DLY module's parameters](docs/screenshots/editor.png)
 
@@ -53,8 +53,9 @@ shows the current status in detail.
 | Preset values | Preset volume, tempo, tap tempo |
 | Footswitches | Which modules the left and the right footswitch switch in stomp mode: assign and remove, live like any other change to the preset; an assignment made on the pedal shows at once |
 | Pedal settings | Master volume, brightness, input, record and monitor levels, USB record mode, re-amp, energy saving, the EXP/FS jack and its targets, power options. Read from the pedal each time the panel opens; changes are collected first, then written after one question that lists them |
-| Tuner, looper, drums | Open and close the tuner and the looper screen; looper record, play, stop, delete (asks first), record and play volume, Pre/Post; drum machine editor, play/stop, rhythm, volume. The pedal does not report their state, and the editor cannot see what the looper is doing: it shows what it last sent |
+| Tuner, looper, drums | Open and close the tuner and the looper screen; looper record, play, stop, delete (asks first), record and play volume, Pre/Post; drum machine editor, play/stop, the ten metronome types that were tried on a pedal, volume. The pedal does not report their state, and the editor cannot see what the looper is doing: it shows what it last sent. A volume it has not sent yet is not known, so it is typed in first: no slider or step button starts from a made-up number |
 | Backups | All 100 presets into one file (read requests only); open a backup and compare it with the pedal, preset by preset |
+| Restore | Bring user presets (P01–P50) back to what a backup file holds, or to the factory presets of the same number: all of them, some, or one. The plan is shown first, a backup made in the same session is needed, and one question names how many presets are overwritten. See [Restoring](#restoring) |
 | Tools | Review unsaved changes (or compare with the stored preset while the pedal has not said whether there are any), a self-test (reads, optionally two live writes that are put back), the activity log with every message decoded |
 
 <img src="docs/screenshots/save.png" alt="Saving: the dialog lists what differs from the stored preset and asks for the name" width="700">
@@ -65,11 +66,60 @@ shows the current status in detail.
 
 <img src="docs/screenshots/footswitches.png" alt="The footswitch panel: for the left and the right footswitch, the nine modules as buttons, pressed where a module is assigned" width="700">
 
+### Restoring
+
+**Backups → Reset user presets to factory…** and **Restore user presets from** *file* **…** bring user presets back.
+One preset alone: **Reset…** on its row of the preset list, or **Restore…** on its row of an opened backup. Tried
+only against a simulated pedal so far, not on a real Smart Box; start with one preset.
+
+1. The editor reads the 100 presets and shows the plan: for each user preset *no change*, *copy*, *rebuild* or
+   *skipped* with the reason. Until here only reads are sent.
+2. It asks for a backup of the pedal as it is now (**Back up first** writes the presets it has just read), and for
+   one yes that names how many presets are overwritten. Tick the presets you want.
+3. Then it works through them, reads every result back from the pedal and lists it. A text report can be saved.
+
+<img src="docs/screenshots/restore-plan.png" alt="Restoring from a backup: the plan lists for each user preset what the pedal holds, what it will become, and whether it is left, copied, rebuilt or skipped; below it the backup made in this session and the one question that names how many presets are overwritten" width="700">
+
+<img src="docs/screenshots/restore-result.png" alt="The result of a restore: each preset with identical or same settings and what was found when the stored preset was read back" width="700">
+
+How a preset is brought back:
+
+- **Reset to factory** is one copy on the pedal, from the factory preset of the same number (F07 onto P07).
+- **From a backup**, a preset that some stored preset on the pedal already equals is copied from it (and renamed
+  if only the name differs). Any other preset is **rebuilt**: selected, set to the backup's values with the same
+  messages the sliders send, compared, and only then saved under the backup's name.
+- **Factory presets are never written.** In a backup they are only compared.
+
+Two kinds of "equal" in the result list:
+
+- **Identical**: the stored preset equals what was wanted byte for byte. Every copy ends this way.
+- **Same settings**: every setting the preset's effects use is equal, name included, and it sounds the same; but
+  some values differ in slots its effects do not use. Presets can carry such left-overs of an effect chosen
+  earlier, and no message of the editor can write them. Only a rebuilt preset can end this way; the list says how
+  many values differ.
+
+What is refused, with the reason in the plan: a preset whose effects or values the catalogue does not know or allow,
+a name the pedal cannot hold, a module on both footswitches, and a preset whose section `0004` is not `1, 1`
+(nothing is known that writes it).
+
+If anything does not go as expected (the live sound does not match before the save, the pedal stops answering, a
+read-back differs), the run stops there, nothing more is sent, and the dialog and the report say which presets are
+done, which one was under way and what is known about it. A stored preset changes with one message only, a copy or
+a save, so there is no half-written one. **Stop after this preset** ends a run cleanly. At the end the preset that
+was current before is selected again.
+
+The factory state as a file, without a pedal that still has it: see
+[The factory presets as a backup file](#the-factory-presets-as-a-backup-file); the editor restores from that file
+like from any backup.
+
 ### Not yet
 
-Left out on purpose until they are verified on a pedal: importing preset files, restoring a backup to the pedal,
-IR and Clone uploads, saving or renaming a preset that is not the current one, a module on both footswitches at
-once, switching the footswitches between preset mode and stomp mode.
+Left out on purpose until they are verified on a pedal: importing preset files, IR and Clone uploads, saving or
+renaming a preset that is not the current one, a module on both footswitches at once, switching the footswitches
+between preset mode and stomp mode. The drum machine's other rhythms: the pedal has more than the ten metronome
+types the editor lists, and more rhythms on the pedal are not yet supported, because only those ten numbers were
+verified. Restoring left-over values in slots an effect does not use, and writing factory presets, are not possible
+with the messages known.
 
 ### What the editor cannot see
 
@@ -77,7 +127,9 @@ once, switching the footswitches between preset mode and stomp mode.
   the same either way: the editor neither shows nor switches it.
 - **Settings changed on the pedal by hand**, such as the master volume, are not reported. The settings panel reads
   them each time it opens, and **Read again** does it on request.
-- **Tuner, looper and drums**: the pedal reports none of them, so the editor shows what it last sent.
+- **Tuner, looper and drums**: the pedal reports none of them, so the editor shows what it last sent. With its
+  drum screen open, the pedal's display does not redraw when a type or volume arrives from the editor; the value
+  shows after you press DRUM on the pedal to step to that item.
 - **The footswitch mode** (preset mode or stomp mode) is not reported and cannot be read.
 
 ### Effect names and ranges: the catalogue
@@ -100,8 +152,8 @@ app (`src/lib/catalog/public-catalog.json`; the numbers of effects and parameter
 
 `tools/factory-backup/` is a command-line tool that rebuilds the 100 presets of a new pedal as a backup file, from
 the vendor's firmware file and the vendor's app on your computer, without a pedal. Open the file in **Backups** to
-see which of your presets differ from the factory state. Neither the firmware, the app nor the result is part of
-this repository. See [its README](tools/factory-backup/README.md).
+see which of your presets differ from the factory state, or to [restore](#restoring) user presets from it. Neither
+the firmware, the app nor the result is part of this repository. See [its README](tools/factory-backup/README.md).
 
 ## Browser support
 

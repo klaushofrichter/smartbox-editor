@@ -1,9 +1,10 @@
 <script lang="ts">
   // Backups: read all 100 presets into a file, look at a backup file, and compare it with the pedal. Only read
-  // requests are sent. Writing a backup to the pedal is not part of this version.
+  // requests are sent from here. Restoring (a backup's user presets, or the factory presets onto the user presets)
+  // starts here and continues in its own dialog, which shows the plan and asks before anything is written.
   import { parseBackup, type BackupFile, type CompareRow } from '../lib/backups';
   import { downloadText, errorText } from '../lib/files';
-  import { presetLabel } from '../lib/protocol/index.js';
+  import { USER_PRESET_COUNT, presetLabel } from '../lib/protocol/index.js';
   import { editor } from '../lib/store.svelte';
   import Dialog from './Dialog.svelte';
   import DiffTable from './DiffTable.svelte';
@@ -72,10 +73,23 @@
     {/if}
     {#if message}<p role="status">{message}</p>{/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-    <p class="muted small">
-      Not yet: writing a backup back to the pedal. Until then a backup is a record of your presets that you can look at
-      and compare.
+  </section>
+
+  <section>
+    <h3>Restore</h3>
+    <p>
+      Bring user presets (P01–P50) back: to a backup file you open below, or to the factory presets of the same
+      number. Each shows its plan first and asks before anything is overwritten. Factory presets are never written.
     </p>
+    <div class="line">
+      <button class="btn" disabled={!editor.ready || !!editor.progress} onclick={() => editor.restore({ mode: 'factory' })}>Reset user presets to factory…</button>
+      {#if opened}
+        <button class="btn" disabled={!editor.ready || !!editor.progress} onclick={() => opened && editor.restore({ mode: 'backup', backup: opened.backup, filename: opened.filename })}>Restore user presets from {opened.filename}…</button>
+      {:else}
+        <span class="muted">Open a backup file to restore from it.</span>
+      {/if}
+    </div>
+    <p class="muted small">Tried only against a simulated pedal so far, not on a real Smart Box.</p>
   </section>
 
   {#if opened}
@@ -106,7 +120,12 @@
       {/if}
       <ol class="presets" aria-label="Presets in the backup">
         {#each opened.backup.presets as p (p.index)}
-          <li class:differs={compared ? !compared[p.index].same : false}><span class="label">{presetLabel(p.index)}</span> {p.name}</li>
+          <li class:differs={compared ? !compared[p.index].same : false}>
+            <span class="label">{presetLabel(p.index)}</span> {p.name}
+            {#if p.index < USER_PRESET_COUNT}
+              <button class="one" title="Restore {presetLabel(p.index)} from this backup" disabled={!editor.ready || !!editor.progress} onclick={() => opened && editor.restore({ mode: 'backup', backup: opened.backup, filename: opened.filename, indexes: [p.index] })}>Restore<span class="sr-only">{' '}{presetLabel(p.index)} from this backup…</span><span aria-hidden="true">…</span></button>
+            {/if}
+          </li>
         {/each}
       </ol>
     </section>
@@ -159,6 +178,25 @@
   }
   .presets .differs {
     font-weight: 700;
+  }
+  .presets li {
+    break-inside: avoid;
+    padding: 1px 0;
+  }
+  .presets .one {
+    background: none;
+    border: 1px solid var(--soft-line);
+    border-radius: 3px;
+    color: var(--muted);
+    font-size: 0.78rem;
+    font-weight: 400;
+    padding: 1px 6px;
+    min-height: 24px;
+    margin-left: 4px;
+  }
+  .presets .one:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
   }
   .presets .differs::after {
     content: ' ≠';

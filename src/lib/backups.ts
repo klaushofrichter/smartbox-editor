@@ -1,6 +1,6 @@
 // Backups: all 100 stored presets of a pedal as one JSON file, and the comparison of such a file with a pedal.
-// Reading a backup from the pedal uses read requests only. Writing a backup back to a pedal (restore) is not part
-// of this version: the protocol library does not send preset imports.
+// Reading a backup from the pedal uses read requests only. Bringing a backup's user presets back onto a pedal is
+// src/lib/restore.ts (copies, and live writes followed by a save: the protocol library sends no preset import).
 import { MODULE_COUNT, PRESET_COUNT, presetLabel } from './protocol/index.js';
 import type { Preset } from './protocol/messages.js';
 import type { CatalogIndex } from './catalog';

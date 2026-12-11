@@ -134,16 +134,16 @@
       <button class="btn primary" onclick={() => question.kind === 'deleteLoop' && question.answer(true)}>Delete the loop</button>
     </div>
   </Dialog>
-{:else}
+{:else if question.kind === 'discard'}
   <Dialog title="Unsaved changes" onclose={cancel}>
     <p>
-      {question.label} has unsaved changes. {question.target === question.label ? 'Reloading it' : `Switching to ${question.target}`} discards them, on the
-      pedal too. To keep them, cancel and save the preset first.
+      {question.label} has unsaved changes. {question.restore ? 'A restore selects presets on the pedal, which' : question.target === question.label ? 'Reloading it' : `Switching to ${question.target}`} discards them, on the
+      pedal too. To keep them, cancel and save the preset first.{#if question.restore} Nothing is discarded before the restore itself starts.{/if}
     </p>
     <div class="actions">
       <button class="btn" onclick={cancel}>Cancel</button>
       <button class="btn primary" onclick={() => question.kind === 'discard' && question.answer(true)}>
-        {question.target === question.label ? 'Discard and reload' : 'Discard and switch'}
+        {question.restore ? 'Discard and go on' : question.target === question.label ? 'Discard and reload' : 'Discard and switch'}
       </button>
     </div>
   </Dialog>

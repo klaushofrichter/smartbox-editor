@@ -152,6 +152,7 @@ describe('the activity log', () => {
     expect(say(build.setSetting('monitorLevel', -12, ok))).toBe('WRITE SETTING (stored on the pedal): monitorLevel = -12');
     expect(say(build.savePreset(4, 'My sound', ok))).toBe('SAVE (stored on the pedal): live buffer to P05 as "My sound"');
     expect(say(build.renamePreset(4, 'Other', ok))).toBe('RENAME (stored on the pedal): P05 to "Other"');
+    expect(say(build.copyPreset(49, 99, ok))).toBe('COPY (stored on the pedal): F50 onto P50, name included');
   });
 
   test('one line per message, long answers as one line, damage marked', () => {
@@ -247,11 +248,11 @@ describe('small things the pages show', () => {
   });
 
   test('hardware status says what is verified on a pedal and what is simulator only', () => {
-    // the two runs of the editor on a pedal (SB-017, SB-024): when, with what, and what is still simulator only
-    expect(HARDWARE_SUMMARY).toMatch(/Verified on a pedal from Chrome on 11 December 2026 \(firmware V1\.0\.5, editor versions 2026\.12\.10\.2 and 2026\.12\.11\.1\)/);
+    // the three runs of the editor on a pedal (SB-017, SB-024, SB-036): when, with what, and what is still simulator only
+    expect(HARDWARE_SUMMARY).toMatch(/Verified on a pedal from Chrome on 11 December 2026 \(firmware V1\.0\.5, editor versions 2026\.12\.10\.2 to 2026\.12\.11\.3\)/);
     expect(HARDWARE_SUMMARY).toMatch(/save and rename/);
     expect(HARDWARE_SUMMARY).toMatch(/the pedal can stop answering after a replug until it is switched off and on \(seen once in two\)/);
-    expect(HARDWARE_SUMMARY).toMatch(/Tried only against a simulated pedal so far: copying a preset, the looper controls, drum rhythm and volume with the drum editor closed, footswitch assignment, and the three states of the unsaved-changes button/);
+    expect(HARDWARE_SUMMARY).toMatch(/Tried only against a simulated pedal so far: restoring presets \(to a backup file or to factory\), copying a preset, the looper controls, reading the settings again after a change made by hand, and the three states of the unsaved-changes button/);
     const status = (what: string) => HARDWARE_STATUS.find((r) => r.what === what)?.status;
     const note = (what: string) => HARDWARE_STATUS.find((r) => r.what === what)!.note;
     for (const what of [
@@ -260,10 +261,12 @@ describe('small things the pages show', () => {
       // moved by the second run
       'Chain order', 'Global settings from the editor', 'Backups from the editor', 'Connecting by itself', 'Unplugging and plugging in again',
       'Asking before unsaved changes are left', 'What the pedal never reports',
+      // moved by the third run
+      'Drum rhythm and volume', 'Footswitch assignment',
     ]) {
       expect(status(what), what).toBe('pedal');
     }
-    for (const what of ['Looper: record, play, stop, delete, volumes, Pre/Post', 'Copying a preset', 'Drum rhythm and volume', 'Footswitch assignment', 'The unsaved-changes button’s three states']) {
+    for (const what of ['Looper: record, play, stop, delete, volumes, Pre/Post', 'Copying a preset', 'Restoring presets (to a backup file, or to factory)', 'Reading the settings again after a change by hand', 'The unsaved-changes button’s three states']) {
       expect(status(what), what).toBe('simulator');
     }
     expect(note('Following the pedal')).toMatch(/parameter knob turned by hand/);
