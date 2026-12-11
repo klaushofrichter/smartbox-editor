@@ -27,8 +27,33 @@ test('tuner, looper screen and drum machine: sent as control changes, shown as "
   // rhythm and volume need no open drum editor, and do not start the drums (SB-022)
   const drums = tools.getByRole('region', { name: 'Drum machine' });
   await expect(tools.getByTestId('drum-editor-state')).toHaveText('nothing sent yet');
-  await tools.getByLabel('Rhythm').selectOption({ label: 'Metro 6/8' });
-  await tools.getByRole('slider', { name: 'Drum volume' }).fill('36');
+  // the list is the ten metronome types that were tried on a pedal, and says that the pedal has more
+  await expect(tools.getByLabel('Metronome type').locator('option:not([disabled])')).toHaveCount(10);
+  await expect(tools.getByTestId('drum-note')).toContainText('The pedal has more rhythms; they are not yet supported');
+  await expect(tools.getByTestId('drum-rhythm-state')).toHaveText('nothing sent yet');
+  await expect(tools.getByTestId('drum-redraw-note')).toContainText('the pedal\'s display does not redraw when a type or volume arrives');
+  await tools.getByLabel('Metronome type').selectOption({ label: 'Metro 6/8' });
+  await expect(tools.getByTestId('drum-rhythm-state')).toHaveText('last sent: Metro 6/8');
+  // The drum volume is not known until one is sent: no slider and no step button that would start from a
+  // made-up number (on a pedal, one step up from "not known" sent 51). The first value is typed.
+  await expect(drums.getByRole('slider')).toHaveCount(0);
+  await expect(drums.getByRole('button', { name: /Increase|Decrease/ })).toHaveCount(0);
+  await expect(tools.getByTestId('unknown-note')).toContainText('there is no slider and no step button');
+  const volume = drums.getByRole('spinbutton', { name: 'Drum volume' });
+  await expect(volume).toHaveValue('');
+  await expect(drums.getByRole('button', { name: 'Set' })).toBeDisabled();
+  await volume.press('ArrowUp'); // a step in an empty field is the field's own doing and sends nothing
+  await volume.fill('101');
+  await expect(drums.getByRole('button', { name: 'Set' })).toBeDisabled();
+  expect(await page.evaluate(() => window.__pedal!.sim.received.filter((r) => r.kind === 'control-change' && r.bytes[1] === 95))).toEqual([]);
+  await volume.fill('35');
+  await volume.press('Enter');
+  await expect(drums.getByRole('slider', { name: 'Drum volume' })).toHaveValue('35');
+  await expect(drums.locator('output', { hasText: 'last sent: 35' })).toBeVisible();
+  // now that a value is known, a step is one step from it
+  await drums.getByRole('button', { name: 'Increase Drum volume' }).click();
+  await expect(drums.locator('output', { hasText: 'last sent: 36' })).toBeVisible();
+  expect(await page.evaluate(() => window.__pedal!.sim.received.filter((r) => r.kind === 'control-change' && r.bytes[1] === 95).map((r) => r.bytes[2]))).toEqual([35, 36]);
   await expect.poll(() => sim(page, 'drums')).toEqual({ editorOpen: false, playing: false, rhythm: 7, volume: 36 });
   await expect(tools.getByTestId('drum-editor-state')).toHaveText('nothing sent yet');
   await tools.getByRole('button', { name: 'Open the drum editor' }).click();
@@ -40,7 +65,7 @@ test('tuner, looper screen and drum machine: sent as control changes, shown as "
   await expect.poll(() => sim(page, 'drums.playing')).toBe(false);
 
   expect(await controlChanges(page)).toEqual([
-    [0xb0, 58, 127], [0xb0, 58, 0], [0xb0, 59, 127], [0xb0, 94, 7], [0xb0, 95, 36], [0xb0, 92, 127], [0xb0, 93, 127], [0xb0, 93, 0],
+    [0xb0, 58, 127], [0xb0, 58, 0], [0xb0, 59, 127], [0xb0, 94, 7], [0xb0, 95, 35], [0xb0, 95, 36], [0xb0, 92, 127], [0xb0, 93, 127], [0xb0, 93, 0],
   ]);
   // what is done on the pedal itself stays invisible: the line keeps saying what was sent
   await page.evaluate(() => window.__pedal!.sim.hand.setTuner(true));
@@ -56,12 +81,18 @@ test('the looper: record, play, stop, volumes and Pre/Post, shown as "last sent"
   await expect(looper.getByTestId('looper-note')).toContainText('which is not the looper\'s state');
   await expect(looper.getByTestId('looper-transport-state')).toHaveText('nothing sent yet');
   await expect(looper.getByTestId('looper-placement-state')).toHaveText('nothing sent yet');
-  await expect(looper.locator('output', { hasText: 'not known' })).toHaveCount(2);
+  // the volumes are not known until one is sent: no slider, no step buttons, a number to type
+  await expect(looper.getByRole('slider')).toHaveCount(0);
+  await expect(looper.getByRole('button', { name: /Increase|Decrease/ })).toHaveCount(0);
+  await expect(looper.getByText('Not known: type 0 to 100 and choose Set.')).toHaveCount(2);
 
   await looper.getByRole('button', { name: 'Open the looper screen' }).click();
-  await looper.getByRole('slider', { name: 'Record volume' }).fill('80');
+  await looper.getByRole('spinbutton', { name: 'Record volume' }).fill('80');
+  await looper.getByRole('spinbutton', { name: 'Record volume' }).press('Enter');
   await expect(looper.locator('output', { hasText: 'last sent: 80' })).toBeVisible();
-  await looper.getByRole('slider', { name: 'Play volume' }).fill('90');
+  await looper.getByRole('spinbutton', { name: 'Play volume' }).fill('89');
+  await looper.locator('form', { hasText: 'Play volume' }).getByRole('button', { name: 'Set' }).click();
+  await looper.getByRole('button', { name: 'Increase Play volume' }).click();
   await expect(looper.locator('output', { hasText: 'last sent: 90' })).toBeVisible();
   await looper.getByRole('button', { name: 'Pre (before the effects)' }).click();
   await expect(looper.getByTestId('looper-placement-state')).toHaveText('last sent: Pre');
@@ -81,7 +112,7 @@ test('the looper: record, play, stop, volumes and Pre/Post, shown as "last sent"
   await expect(looper.getByTestId('looper-placement-state')).toHaveText('last sent: Post');
 
   expect(await controlChanges(page)).toEqual([
-    [0xb0, 59, 127], [0xb0, 65, 80], [0xb0, 66, 90], [0xb0, 67, 127], [0xb0, 60, 127], [0xb0, 62, 127], [0xb0, 62, 0], [0xb0, 67, 0],
+    [0xb0, 59, 127], [0xb0, 65, 80], [0xb0, 66, 89], [0xb0, 66, 90], [0xb0, 67, 127], [0xb0, 60, 127], [0xb0, 62, 127], [0xb0, 62, 0], [0xb0, 67, 0],
   ]);
   // a footswitch on the pedal starts the loop again: the editor does not notice, and keeps saying what it sent
   await page.evaluate(() => window.__pedal!.sim.hand.setLooperState({ state: 'playing', playVolume: 10 }));
