@@ -53,7 +53,8 @@ test('tuner, looper screen and drum machine: sent as control changes, shown as "
   // now that a value is known, a step is one step from it
   await drums.getByRole('button', { name: 'Increase Drum volume' }).click();
   await expect(drums.locator('output', { hasText: 'last sent: 36' })).toBeVisible();
-  expect(await page.evaluate(() => window.__pedal!.sim.received.filter((r) => r.kind === 'control-change' && r.bytes[1] === 95).map((r) => r.bytes[2]))).toEqual([35, 36]);
+  // the line shows the value on its way; the pedal has it a moment later
+  await expect.poll(() => page.evaluate(() => window.__pedal!.sim.received.filter((r) => r.kind === 'control-change' && r.bytes[1] === 95).map((r) => r.bytes[2]))).toEqual([35, 36]);
   await expect.poll(() => sim(page, 'drums')).toEqual({ editorOpen: false, playing: false, rhythm: 7, volume: 36 });
   await expect(tools.getByTestId('drum-editor-state')).toHaveText('nothing sent yet');
   await tools.getByRole('button', { name: 'Open the drum editor' }).click();
