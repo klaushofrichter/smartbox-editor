@@ -36,7 +36,7 @@ async function answers(url) {
 
 let server = null;
 if (!given) {
-  server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--port', '4174', '--strictPort'], { stdio: 'ignore' });
+  server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--port', '4174', '--strictPort'], { stdio: ['ignore', 'ignore', 'inherit'] });
   for (let i = 0; i < 50 && !(await answers(base)); i++) await new Promise((resolve) => setTimeout(resolve, 200));
   if (!(await answers(base))) {
     server.kill();

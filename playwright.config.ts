@@ -16,10 +16,13 @@ export default defineConfig({
   reporter: process.env.CI ? [['github'], ['list']] : 'list',
   globalSetup: './e2e/global-setup.ts',
   use: { baseURL: 'http://localhost:4173/smartbox-editor/', trace: 'retain-on-failure' },
+  // Always a fresh build, never a server that happens to be running: it could serve an older build. `exec` makes
+  // the preview server the process Playwright stops at the end; without it the server outlives the tests.
   webServer: {
-    command: 'npm run build && npm run preview -- --port 4173 --strictPort',
+    command: 'node node_modules/vite/bin/vite.js build && exec node node_modules/vite/bin/vite.js preview --port 4173 --strictPort',
     url: 'http://localhost:4173/smartbox-editor/',
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 2000 },
   },
   projects: [
     { name: 'chromium', testIgnore: /screenshots\.spec\.ts/, use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
