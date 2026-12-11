@@ -449,3 +449,94 @@ that acts on them.
   settings read again after a change made by hand (SB-026), and the three states of the unsaved-changes button. A
   module on both footswitches is still not offered (SB-027).
 
+- **SB-037 · 2026-12-11 · Claude** — The preset names after a restore are the pedal's. In the restore runs on a
+  pedal (editor version 2026.12.11.4, reported by the hardware session) user preset 50 was rebuilt from a file
+  that also gave it another name; the result was "identical, byte for byte" and the pedal held the new name, but
+  the preset list at the left still showed the old one. The plan of the next restore, which reads the stored
+  presets, showed the right name.
+  (1) *Why.* The editor's names came from the library's own check after a save, rename or copy, which reads the
+  name directory last. A restore reads the stored preset itself and judges it, so a complaint of the library's
+  check does not stop the run; but the check ends where it complains, before its read of the names, and nothing
+  else read them. In that run no read of the names followed the save, so the library's check must have ended
+  early there; which of its comparisons it was is not known from the report.
+  (2) *Now.* After every run in which a copy, save or rename was sent, the editor reads the name directory from
+  the pedal (`12 40`, one read, about a tenth of a second), also after a run that stopped or failed, as long as
+  the pedal still answers and is connected. The list, the header and the copy dialog show that. If the read
+  fails, the result says that the list may show older names. A read is chosen over the names of the stored reads
+  the run made, so that the list equals the pedal whatever happened in between.
+  (3) A complaint of the library's check during a run is no longer dropped: the activity log and the report quote
+  it ("Saving P50: the library's own check afterwards said …"), so that the next run on a pedal shows what it was.
+  (4) "Nothing is sent after a stop" (SB-031 (1)) meant writes and selects, and reads as such: after a stop the
+  editor already read the preset under way; it now reads the names too. The result line says "wrote nothing more
+  and selected nothing".
+  (5) Reviewed, the other places that show names: the header and the list read the editor's names as they are;
+  the copy dialog now does too instead of a copy taken when it opened; a comparison in **Backups** is dropped
+  when the pedal's stored presets may have changed since (a restore, save, rename or copy, also one the pedal
+  reports), with a line that says so, because it showed the pedal's names and differences of that moment.
+- **SB-038 · 2026-12-11 · Claude** — Changing the looper's Pre/Post asks first. On a pedal (third run, by camera;
+  tried one by one with editor version 2026.12.11.4) a stopped loop of a few seconds became "Empty" when the
+  placement was changed from Post to Pre; the record volume and the play volume left it. The editor never knows
+  whether the looper holds a loop: a footswitch records one without a report.
+  (1) *The rule:* every change of Pre/Post asks, the same way each time: "Changing Pre/Post deletes the loop on
+  the pedal", with Cancel and one yes. The dialog has "Do not ask again until this page is reloaded"; ticked, the
+  yes holds for the placement changes after it in this page, and no longer (it is not stored). Guessing from
+  what the editor sent (Record since the last Delete) was rejected: it would stay silent exactly when the loop
+  was recorded with the footswitch.
+  (2) The panel states the fact in one line under the Pre and Post buttons, and after a placement the "last sent"
+  line of the transport says that the placement emptied the looper, so that "last sent: play" does not suggest a
+  loop that plays.
+  (3) *The library* treats control change 67 like looper delete (64): the builder, the client and the send guard
+  refuse it without `confirm: true`. The loop is not stored data, but it cannot be brought back, which is the
+  guard's reason for 64. The simulated pedal empties its looper when the placement changes; from every state
+  and in both directions is an assumption beyond the one case seen, and the placement it already has changes
+  nothing there. Changed in the research repository and synced. This extends SB-018.
+- **SB-039 · 2026-12-11 · Claude** — The ten metronome types are all there is. On a pedal (11 December 2026,
+  firmware V1.0.5) the Drum Type list was stepped through by hand: it holds exactly ten entries and starts again
+  after the last, in the order of control change 94, values 0 to 9. Value 10, sent once by a native program, was
+  ignored. The hardware session found the same ten, and no others, in the firmware files of V1.0.5 and V1.0.6. The
+  "100 drum rhythms" of the vendor's product page are not on this firmware. The panel and the README
+  no longer say that more rhythms are not yet supported; they say that these ten are all the pedal has on
+  firmware V1.0.5, and the entry under "Not yet" is gone. Nothing changes in what is sent. Also seen: the pedal's
+  Drum Type display redraws neither when a type arrives nor when the drum editor is opened again, only when DRUM
+  is pressed once around its items; the panel's line says so. This amends SB-035 (1) and SB-036 (2).
+- **SB-040 · 2026-12-11 · Claude** — One rule for a click outside a dialog. Klaus was surprised when the settings
+  panel closed on a click on the dimmed area around it. ge150pro-editor closes every dialog that way; here
+  dialogs hold more (staged settings, typed names, a plan, a report that is not saved yet).
+  (1) *The rule:* a click or tap on the dimmed area closes a dialog only when it holds nothing typed, staged or
+  unsaved and asks nothing. Those are **About** (after the terms are accepted; a catalogue file loaded there is
+  used the moment it is chosen, nothing waits), **Backups** (not while it reads the pedal: closing would stop the
+  backup), and the comparison with the stored preset. Every other dialog stays: the pedal settings, the tuner,
+  looper and drum panel (it has typed numbers), every question (save, rename, copy, settings, delete the loop,
+  Pre/Post, discard), and the restore dialog with its plan and its result.
+  (2) It is a rule per dialog, not per state: the settings panel stays also when nothing is staged, so the same
+  dialog always behaves the same. Backups while reading is the one exception, for the reason given.
+  (3) Escape and the Close and Cancel buttons work as before; a running restore and the first visit's terms can
+  still not be closed at all.
+  (4) A press that starts inside a dialog and ends on the dimmed area (selecting text with the mouse) is not a
+  click outside. The rule lives in `Dialog.svelte` (`outside`); the browser tests click and tap the dimmed area
+  of every dialog.
+- **SB-041 · 2026-12-11 · Claude** — The pedal's own unsaved mark is not the editor's. On a pedal (third run) the
+  display showed its * after the preset once a module had been added to a footswitch and removed again from the
+  editor, while the editor's comparison found no difference to the stored preset. The pedal's mark means that
+  something was written since the preset was selected, not that the sound differs; that is the pedal's behaviour
+  and stays. The editor's comparison dialog and the README say in one line that the pedal may still show its *
+  until the preset is selected again or saved. The editor's own mark is unchanged (SB-020).
+- **SB-042 · 2026-12-11 · Claude** — Hardware status after the looper, copy, settings and restore runs on a pedal
+  (11 December 2026, firmware V1.0.5, editor versions 2026.12.11.3 and 2026.12.11.4 in Chrome on a Mac; reported
+  by the hardware session).
+  (1) **Verified on a pedal now**, and no longer "simulator only" in About, the README and `CLAUDE.md`: the looper
+  panel, every control, read from the pedal's display by a camera; copying a preset through the dialog (a factory
+  preset onto user preset 50, twice); the settings read when the panel opens and "Read again" after a change made
+  by hand; a restore of user preset 50 from a backup by a copy and by a rebuild, and its reset to factory from the
+  preset list, each "identical, byte for byte", with the stored preset read 50 ms after the save already holding
+  it; a volume that was not known, set by number.
+  (2) **Still not tried on a pedal:** a rebuild of a preset with left-over values in slots its effects do not use
+  (the "same settings" result), a restore of many presets in one run, a failure in the middle of a run, a copy
+  onto the current preset, a copy with a user preset as the source, the settings re-read when the window gets the
+  focus back, a late acknowledgement of a save or copy, the three states of the unsaved-changes button. The same
+  module on both footswitches is still not offered (SB-027).
+  (3) The restore dialog and the Backups panel no longer say "tried only against a simulated pedal": single
+  presets are verified, larger runs are not, and they say that.
+  (4) Firmware V1.0.6, as the hardware session read its firmware file, differs from V1.0.5 in one timing constant
+  only: factory presets, effect table and names are identical. The status says that V1.0.6 has the same presets
+  and effects, and that the editor was not run on it.

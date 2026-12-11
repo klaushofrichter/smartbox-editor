@@ -12,14 +12,17 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
 - `src/lib/protocol/` is a copy. Do not edit it: change the library in the research repository, then
   `node scripts/sync-protocol.mjs <checkout>`. `npm test` fails when the copy differs from `src/lib/protocol.synced.json`.
 - What overwrites stored data (save, rename, copy, global settings) asks the user first in a dialog, every time, and
-  only its yes passes `confirm`. Deleting the looper's loop asks the same way (SB-018). The `confirm: true` calls
-  live in `src/lib/store.svelte.ts` only; `store.test.ts` checks it.
+  only its yes passes `confirm`. Deleting the looper's loop asks the same way (SB-018), and so does changing the
+  looper's Pre/Post, which empties the looper on the pedal (SB-038): its dialog may be told not to ask again until
+  the page is reloaded, nothing longer. The `confirm: true` calls live in `src/lib/store.svelte.ts` only;
+  `store.test.ts` checks it.
 - Restore (SB-028 to SB-033, `src/lib/restore.ts`) is one question for a whole run: the plan on the screen, a
   backup written in this session, a yes that names the count. Keep its rules: user presets only, never a factory
   preset as destination; a copy where a stored preset already equals what is wanted, else select, live writes,
   compare the live sound, save, and never a save after a compare that failed; every stored result read back and
-  judged ("identical" or "same settings"); the first thing that does not fit stops the run and nothing is sent or
-  selected after it; no parameter number an effect lacks is ever written, so left-over values in unused slots stay
+  judged ("identical" or "same settings"); the first thing that does not fit stops the run and nothing is written
+  or selected after it; after every run that wrote, also a stopped one, the preset names are read from the pedal
+  (SB-037); no parameter number an effect lacks is ever written, so left-over values in unused slots stay
   unrestored. It assumes nothing about what a save or an effect select does to unused slots.
 - A copy leaves the pedal's live sound alone. The editor never selects a preset by itself after one (SB-019). A
   restore is the one exception, said in its dialog: it selects presets it rebuilds or renames, and at the end the
@@ -32,23 +35,28 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
   polling either: what the pedal does not report (the global settings) is read when its panel opens (SB-026).
   Every write is caused by a user action.
 - Not in the app, until a decision says otherwise: import, IR or Clone upload, saving or renaming a preset that is
-  not current (a restore selects first), writing a factory preset, drum rhythms beyond the ten verified metronome
-  types.
-- From a browser, on a pedal (SB-017, SB-024, SB-036): connecting, also by itself, following the pedal (a knob
-  turned by hand included), the self-test's reads, and the writes `11 42`, `11 43`, `11 44`, `11 47`, `11 48`,
-  `11 49`, `11 4A`, `11 4C`, `11 4D` (the footswitch panel) and one global setting (`11 11`) are verified, with the
-  tuner, looper-screen and drum buttons, drum rhythm and volume, a backup, and the question before unsaved changes
-  are left. Replug: works, but the pedal can stop answering
-  after a replug until it is switched off and on (seen once in two). Simulator only so far: restore, copy, the looper
-  controls, the settings re-read after a change by hand (SB-026), and the three states of the unsaved-changes
-  button. When that changes, update `src/lib/hardware.ts` (the "Hardware status" in
-  About), the README and a decision.
+  not current (a restore selects first), writing a factory preset. The ten metronome types are all the drum types
+  the pedal has on firmware V1.0.5 (SB-039); control change 94 is never sent with another value.
+- From a browser, on a pedal (SB-017, SB-024, SB-036, SB-042): connecting, also by itself, following the pedal (a
+  knob turned by hand included), the self-test's reads, and the writes `11 42`, `11 43`, `11 44`, `11 47`, `11 48`,
+  `11 49`, `11 4A`, `11 4B` (copy, a factory preset onto a user preset that was not current), `11 4C`, `11 4D` (the
+  footswitch panel) and one global setting (`11 11`) are verified, with the tuner, the looper panel (all controls),
+  the drum buttons, drum rhythm and volume, unknown volumes set by number, a backup, the settings read on opening
+  the panel and "Read again" after a change by hand, the question before unsaved changes are left, and a restore of
+  one user preset: by a copy, by a rebuild, and as a reset to factory, each "identical". Replug: works, but the
+  pedal can stop answering after a replug until it is switched off and on (seen once in two). Simulator only so
+  far: a restore of many presets, a rebuild of a preset with left-over values in unused slots ("same settings"), a
+  failure in the middle of a run, a copy onto the current preset or from a user preset, the settings re-read on
+  window focus (SB-026), a late acknowledgement of a save or copy, and the three states of the unsaved-changes
+  button. A module on both footswitches is not offered. When that changes, update `src/lib/hardware.ts` (the
+  "Hardware status" in About), the README and a decision.
 - A pedal that stops answering gets the calm banner with three remedies in this order: Reconnect, switch the pedal
   off and on, restart the browser (`src/lib/silence.ts`, SB-024).
 - Footswitch assignment is a live write, one module on one footswitch at a time; the footswitch mode is not in the
   app (SB-027).
 - What the pedal never reports (tuner, looper, drums) is shown as "last sent", never as the pedal's state (SB-008,
-  SB-018). Unsaved changes are shown only when known (SB-020). A value that is not known gets no slider and no step
+  SB-018). Unsaved changes are shown only when known (SB-020), and they are the editor's comparison: the pedal's own
+  * means "something was written" and may stay after a change was taken back (SB-041). A value that is not known gets no slider and no step
   button: it is typed in first, so nothing is sent that starts from a made-up number (SB-035).
 - A late answer to the editor's own question is not "another program": the library tells them apart (`lateAnswer`),
   the log notes it, and the banner is for messages nothing the editor sent explains (SB-034).
@@ -77,6 +85,10 @@ binding. Record new decisions there (SB-nnn, same format) in the same pull reque
 - Workflows keep their names and job names (`test`, `e2e`, `codeql`; `build`, `deploy`; `links`): branch protection
   and the badges refer to them.
 - No retries-as-pass and no skipped tests. A flaky test is a failure to fix at its cause.
+- Dialogs (SB-040): a click or tap on the dimmed area closes only a dialog that holds nothing typed, staged or
+  unsaved and asks nothing (`outside` on `Dialog.svelte`: About, Backups while it is not reading, the comparison
+  with the stored preset). Everything else stays; Escape and the Close and Cancel buttons work everywhere except
+  in a running restore and on the first visit's terms.
 - Wording: plain sentences, as in ge150pro-editor. "Pedal", "preset", "module", "effect", "live" versus "stored".
 
 ## Testing

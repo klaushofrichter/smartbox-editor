@@ -390,7 +390,7 @@ describe('a run, against calls that are scripted here', () => {
     const result = await runRestore(planRestore('backup', [0, 1, 3, 4], pedal, backup, catalog), { ...run.io, save: async () => { throw new Error('the pedal stopped answering'); }, answering: () => false }, catalog, hooks());
     const started = new Date(2026, 11, 11, 9, 5);
     expect(reportFilename(started)).toBe('smartbox-restore-report-2026-12-11-0905.txt');
-    const text = restoreReport({ mode: 'backup', source: 'invented.json', started, app: 'test', firmware: 'V1.2.3', device: 'Simulated pedal', ending: ['The run stopped early; the editor sent nothing more and selected nothing.'], connection: ['1 × late'] }, result);
+    const text = restoreReport({ mode: 'backup', source: 'invented.json', started, app: 'test', firmware: 'V1.2.3', device: 'Simulated pedal', ending: ['The run stopped early; the editor wrote nothing more and selected nothing.'], connection: ['1 × late'] }, result);
     expect(text).toContain('Restore user presets from the backup file invented.json');
     expect(text).toContain('4 presets: 1 no change, 1 identical, 1 failed, 1 not done.');
     expect(text).toContain('THE RUN STOPPED at P04 while saving P04: the pedal stopped answering');

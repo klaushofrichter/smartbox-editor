@@ -56,8 +56,10 @@ export type Question =
   /** The plan of a restore is on the screen (`restoreJob`); the answer is the user presets to overwrite. */
   | { kind: 'restore'; answer: (a: { selected: number[] } | null) => void }
   /** Copy the stored preset `source` onto a user preset the dialog lets the user choose. */
-  | { kind: 'copy'; source: number; label: string; name: string; /** the source is the current preset and has unsaved changes, which are not copied */ unsaved: boolean; current: number | null; names: string[]; answer: (a: { destination: number } | null) => void }
-  | { kind: 'deleteLoop'; answer: (a: true | null) => void };
+  | { kind: 'copy'; source: number; label: string; name: string; /** the source is the current preset and has unsaved changes, which are not copied */ unsaved: boolean; current: number | null; answer: (a: { destination: number } | null) => void }
+  | { kind: 'deleteLoop'; answer: (a: true | null) => void }
+  /** Changing the looper's placement empties the looper (SB-038); `remember` is "do not ask again until the page is reloaded". */
+  | { kind: 'placement'; placement: 'pre' | 'post'; answer: (a: { remember: boolean } | null) => void };
 
 type Answer<K extends Question['kind']> = Parameters<Extract<Question, { kind: K }>['answer']>[0];
 type Ask<K extends Question['kind']> = Omit<Extract<Question, { kind: K }>, 'answer'>;
@@ -176,6 +178,15 @@ export class Editor {
   private cancelRestore = false;
   log: LogEntry[] = $state([]);
   question = $state.raw<Question | null>(null);
+  /** The yes to "changing Pre/Post empties the looper" with "do not ask again": kept until the page is reloaded. */
+  private placementYes: { remember: boolean } | null = null;
+  /** The last thing this editor sent to the looper was a placement, which empties it (SB-038). */
+  looperEmptied = $state(false);
+  /**
+   * Counts what may have changed the pedal's stored presets: a save, rename, copy or restore of this editor, a
+   * save or rename the pedal reported, another connection. What was compared with the pedal before is old then.
+   */
+  storedChanges = $state(0);
   /** Values being dragged, by key, shown instead of the pedal's until the write is through. */
   edits: Record<string, number> = $state({});
   catalog = $state.raw<CatalogFile | null>(null);
@@ -390,7 +401,7 @@ export class Editor {
       }),
       client.on('report', (report: { type: string }, context: { duringWrite: boolean }) => {
         // a save or rename made on the pedal itself: a backup made before it no longer shows what the pedal holds
-        if (report.type === 'changed' && (report as { domain?: number }).domain === 2 && !context.duringWrite) this.backupFresh = false;
+        if (report.type === 'changed' && (report as { domain?: number }).domain === 2 && !context.duringWrite) this.storedChanged();
         if (!['currentPreset', 'settings', 'names', 'stored', 'irNames', 'cloneNames'].includes(report.type)) return;
         this.foreign = true;
         this.note('An answer arrived to a read this editor never sent. It is ignored. Another program is probably reading from the pedal: close it.', true);
@@ -436,7 +447,8 @@ export class Editor {
     this.stopReason = '';
     this.foreign = false;
     this.lateAnswers = 0;
-    this.backupFresh = false;
+    this.looperEmptied = false;
+    this.storedChanged();
     this.progress = null;
     // a restore that was only planned goes with the connection; one that ran keeps its result on the screen
     if (this.restoreJob && this.restoreJob.phase !== 'running' && this.restoreJob.phase !== 'done') this.restoreJob = null;
@@ -587,6 +599,12 @@ export class Editor {
     }
   }
 
+  /** The pedal's stored presets may have changed: a backup made before no longer counts, nor does a comparison. */
+  private storedChanged() {
+    this.backupFresh = false;
+    this.storedChanges++;
+  }
+
   /** Puts a question to the user and waits for the answer; null is "cancel". */
   private ask<K extends Question['kind']>(question: Ask<K>): Promise<Answer<K>> {
     this.question?.answer(null);
@@ -665,7 +683,7 @@ export class Editor {
     if (!rows) return false;
     const answer = await this.ask<'save'>({ kind: 'save', index, label: presetLabel(index), name: this.presetName(index), rows });
     if (!answer || !isValidName(answer.name) || this.current !== index) return false;
-    this.backupFresh = false;
+    this.storedChanged();
     const done = await this.run(`Saving ${presetLabel(index)}`, (client) => client.savePreset(index, answer.name, { confirm: true }));
     if (done === undefined) return false;
     this.local = null; // stored and live are the same now
@@ -679,7 +697,7 @@ export class Editor {
     if (!this.storable || index === null) return false;
     const answer = await this.ask<'rename'>({ kind: 'rename', index, label: presetLabel(index), name: this.presetName(index) });
     if (!answer || !isValidName(answer.name) || answer.name === this.presetName(index) || this.current !== index) return false;
-    this.backupFresh = false;
+    this.storedChanged();
     const done = await this.run(`Renaming ${presetLabel(index)}`, (client) => client.renamePreset(index, answer.name, { confirm: true }));
     return done !== undefined;
   }
@@ -693,12 +711,12 @@ export class Editor {
   async copy(source: number): Promise<boolean> {
     if (!this.ready || !Number.isInteger(source) || source < 0 || source >= PRESET_COUNT) return false;
     const label = presetLabel(source);
-    const answer = await this.ask<'copy'>({ kind: 'copy', source, label, name: this.presetName(source), unsaved: source === this.current && this.dirty === true, current: this.current, names: this.names.slice() });
+    const answer = await this.ask<'copy'>({ kind: 'copy', source, label, name: this.presetName(source), unsaved: source === this.current && this.dirty === true, current: this.current });
     if (!answer) return false;
     const { destination } = answer;
     if (!Number.isInteger(destination) || destination < 0 || destination >= USER_PRESET_COUNT || destination === source) return false;
     const target = presetLabel(destination);
-    this.backupFresh = false;
+    this.storedChanged();
     const done = await this.run(`Copying ${label} onto ${target}`, (client) => client.copyPreset(destination, source, { confirm: true }));
     if (done === undefined) return false;
     this.note(`Copied ${label} onto ${target}; the preset names were read again.`);
@@ -854,16 +872,26 @@ export class Editor {
 
   // The looper (SB-018). No read shows it, so the panel shows what was last sent and says so.
 
+  /** A transport command went out: the placement is no longer the last thing sent to the looper. */
+  private async transport(what: string, send: (client: SmartBoxClient) => Promise<unknown>) {
+    const done = await this.run(what, async (client) => {
+      await send(client);
+      return true;
+    });
+    if (done) this.looperEmptied = false;
+    return done;
+  }
+
   looperRecord() {
-    return this.run('Looper: record', (client) => client.looperRecord());
+    return this.transport('Looper: record', (client) => client.looperRecord());
   }
 
   looperPlay() {
-    return this.run('Looper: play', (client) => client.looperPlay());
+    return this.transport('Looper: play', (client) => client.looperPlay());
   }
 
   looperStop() {
-    return this.run('Looper: stop', (client) => client.looperStop());
+    return this.transport('Looper: stop', (client) => client.looperStop());
   }
 
   /** Delete the loop, after the dialog's yes: the recording cannot be brought back. */
@@ -875,6 +903,7 @@ export class Editor {
       await client.looperDelete({ confirm: true });
       return true;
     });
+    if (done) this.looperEmptied = false;
     return done === true;
   }
 
@@ -894,8 +923,22 @@ export class Editor {
     return this.stream('looperPlayVolume', Math.round(volume), true, (v) => this.run('Setting the looper’s play volume', (client) => client.setLooperPlayVolume(v)));
   }
 
-  setLooperPlacement(placement: 'pre' | 'post') {
-    return this.run(`Putting the looper ${placement === 'pre' ? 'before' : 'after'} the effects`, (client) => client.setLooperPlacement(placement));
+  /**
+   * Put the looper before or after the effects, after the dialog's yes: changing the placement empties the looper
+   * on the pedal (SB-038), and the editor cannot see whether it holds a loop. The question is the same every
+   * time; its "do not ask again" holds until the page is reloaded, and is the user's yes for the changes after it.
+   */
+  async setLooperPlacement(placement: 'pre' | 'post'): Promise<boolean> {
+    if (!this.ready) return false;
+    const answer = this.placementYes ?? (await this.ask<'placement'>({ kind: 'placement', placement }));
+    if (!answer) return false;
+    if (answer.remember) this.placementYes = answer;
+    const done = await this.run(`Putting the looper ${placement === 'pre' ? 'before' : 'after'} the effects (this empties the looper)`, async (client) => {
+      await client.setLooperPlacement(placement, { confirm: true });
+      return true;
+    });
+    if (done) this.looperEmptied = true;
+    return done === true;
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -1015,15 +1058,20 @@ export class Editor {
     const stats = { ...client.stats };
     show({ phase: 'running', chosen: chosen.map((row) => row.index) });
     this.note(`Restore: ${chosen.filter(writes).length} user ${chosen.filter(writes).length === 1 ? 'preset' : 'presets'} will be overwritten (${request.mode === 'factory' ? 'reset to factory' : `from ${job.source}`}).`);
-    this.backupFresh = false; // from here on the backup is of what the pedal held before
-    // what a failed read-back of the library says; the run reads the stored preset itself and judges it
-    const complaint = async (send: Promise<unknown>) => {
+    this.storedChanged(); // from here on the backup is of what the pedal held before
+    // What a failed read-back of the library says. The run reads the stored preset itself and judges it, so this
+    // does not stop it; but the library ends its own check there, before it reads the preset names, so it is
+    // noted, and the names are read at the end of the run whatever happened in it.
+    const complaints: string[] = [];
+    const complaint = async (what: string, send: Promise<unknown>) => {
       try {
         await send;
         return null;
       } catch (e) {
-        if (e instanceof VerifyError) return e.message;
-        throw e;
+        if (!(e instanceof VerifyError)) throw e;
+        complaints.push(`${what}: the library’s own check afterwards said “${e.message}”. The run read the stored preset itself and judged it.`);
+        this.note(`Restore, ${complaints.at(-1)}`, true);
+        return e.message;
       }
     };
     // a connection that was lost or closed sends nothing more (SB-015): every call of the run checks first
@@ -1035,9 +1083,9 @@ export class Editor {
       readLive: async () => (here(), (await client.readLive()).live),
       select: async (index) => (here(), (await client.selectPreset(index)).live),
       write: async (step) => (here(), this.liveStep(client, step)),
-      copy: async (destination, source) => (here(), complaint(client.copyPreset(destination, source, { confirm: true }))),
-      save: async (index, name) => (here(), complaint(client.savePreset(index, name, { confirm: true }))),
-      rename: async (index, name) => (here(), complaint(client.renamePreset(index, name, { confirm: true }))),
+      copy: async (destination, source) => (here(), complaint(`Copying ${presetLabel(source)} onto ${presetLabel(destination)}`, client.copyPreset(destination, source, { confirm: true }))),
+      save: async (index, name) => (here(), complaint(`Saving ${presetLabel(index)}`, client.savePreset(index, name, { confirm: true }))),
+      rename: async (index, name) => (here(), complaint(`Renaming ${presetLabel(index)}`, client.renamePreset(index, name, { confirm: true }))),
       answering: () => this.conn?.client === client && client.state !== 'stopped',
     };
     const result = await runRestore(chosen, io, this.index, {
@@ -1053,7 +1101,7 @@ export class Editor {
     const ending: string[] = [];
     const connected = this.conn?.client === client;
     if (result.stopped) {
-      ending.push('The run stopped early; the editor sent nothing more and selected nothing.');
+      ending.push('The run stopped early; the editor wrote nothing more and selected nothing.');
       if (connected && client.state !== 'stopped') ending.push(`The current preset is ${client.shadow.currentPreset === null ? 'not known' : presetLabel(client.shadow.currentPreset)}.`);
     } else if (original !== null && connected) {
       const label = presetLabel(original);
@@ -1067,11 +1115,20 @@ export class Editor {
         ending.push(`Selecting ${label} again, the preset that was current before, did not work: ${errorText(e)}`);
       }
     }
+    // The preset names, from the pedal (SB-037): after every run that may have written, also one that stopped or
+    // failed, as long as the pedal answers. A read; the list at the left, the header and the copy dialog show it.
+    if (connected && client.state !== 'stopped' && result.rows.some((r) => r.persistent > 0)) {
+      try {
+        await client.readNames();
+      } catch (e) {
+        ending.push(`The preset names could not be read again (${errorText(e)}): the list in the editor may show older names than the pedal holds until the editor is connected again.`);
+      }
+    }
     if (connected) {
       this.local = null;
       this.sync();
     }
-    const connection: string[] = [];
+    const connection: string[] = [...complaints];
     const more = (key: 'lateAcks' | 'retriedReads' | 'lateAnswers', text: string) => {
       const n = (client.stats[key] ?? 0) - (stats[key] ?? 0);
       if (n > 0) connection.push(`${n} × ${text}`);

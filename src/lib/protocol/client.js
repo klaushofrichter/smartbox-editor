@@ -1241,7 +1241,8 @@ export class SmartBoxClient {
 
   // The looper (control changes 60-67, specification section 2). The pedal reports none of them and no read
   // shows the looper, so `shadow.looper` holds what this client last sent and nothing more. Each was verified
-  // with the looper screen open (`setLooperScreen(true)`), one value each for record and delete.
+  // with the looper screen open (`setLooperScreen(true)`), one value each for record and delete. Two of them erase
+// the loop and need `{ confirm: true }`: delete, and the placement.
 
   /** CC 60: start recording (verified on an empty looper). */
   looperRecord() {
@@ -1283,8 +1284,22 @@ export class SmartBoxClient {
     return this._shadowControl(cc.looperPlayVolume(volume), (s) => { s.looper.playVolume = volume; });
   }
 
-  /** CC 67: the looper before the effects ("pre") or after them ("post"). @param {'pre' | 'post'} placement */
-  setLooperPlacement(placement) {
-    return this._shadowControl(cc.looperPlacement(placement), (s) => { s.looper.placement = placement; });
+  /**
+   * CC 67: the looper before the effects ("pre") or after them ("post"). Changing the placement empties the
+   * looper (seen on the pedal with a stopped loop), and the loop cannot be brought back: ask the user first, then
+   * pass `{ confirm: true }`. Without it nothing is sent. `shadow.looper.lastSent` stays what it was: it is the
+   * last transport command, and the placement is none.
+   * @param {'pre' | 'post'} placement
+   * @param {{ confirm: true }} options
+   */
+  setLooperPlacement(placement, options) {
+    let bytes;
+    try {
+      bytes = cc.looperPlacement(placement, options);
+    } catch (error) {
+      if (error instanceof RangeError) throw error; // a placement that does not exist, like every other value out of range
+      return Promise.reject(error);
+    }
+    return this._shadowControl(bytes, (s) => { s.looper.placement = placement; }, { confirm: true });
   }
 }

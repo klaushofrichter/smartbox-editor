@@ -249,6 +249,27 @@ test('the editor follows what is done on the pedal', async ({ page }) => {
   await expect(page.getByRole('log')).toContainText('report: preset changed to F35');
 });
 
+// Seen on a pedal (third run): after a module was added to a footswitch and removed again, the pedal showed its *
+// while the editor's comparison found no difference. The comparison says whose mark is whose (SB-041).
+test('a change that was taken back: the comparison finds no difference and says that the pedal may still show its *', async ({ page }) => {
+  await connect(page);
+  await presetButton(page, 'P07').click();
+  await expect(currentPreset(page)).toHaveText('P07 Slow Glass');
+  await page.getByRole('button', { name: 'Increase Preset volume' }).click();
+  await page.getByRole('button', { name: 'Decrease Preset volume' }).click();
+  expect(await page.evaluate(() => window.__pedal!.sim.dirty)).toBe(true); // the pedal's own mark stays
+  await page.getByRole('button', { name: 'Review unsaved changes' }).click();
+  const review = page.getByRole('dialog', { name: 'Unsaved changes' });
+  await expect(review).toContainText('The current sound equals P07 as stored on the pedal.');
+  await expect(review.getByTestId('pedal-mark-note')).toHaveText(
+    'This is the editor\'s comparison. The pedal\'s own mark (the * after the preset on its display) means that something was written since the preset was selected, not that it differs: the pedal may still show its * until the preset is selected again or saved.',
+  );
+  await expectAccessible(page);
+  // a click beside this dialog closes it: it holds nothing and asks nothing (SB-040)
+  await page.mouse.click(4, 4);
+  await expect(review).toBeHidden();
+});
+
 test('"Review unsaved changes" is offered only when there are some; while that is not known, a comparison is (SB-020)', async ({ page }) => {
   await connect(page);
   const review = page.getByRole('button', { name: 'Review unsaved changes' });

@@ -62,8 +62,10 @@
 
 <Dialog {title} wide mustAnswer={job.phase === 'running'} onclose={() => editor.closeRestore()}>
   <p class="status-line" data-testid="restore-hardware">
-    Restoring has been tried only against a simulated pedal so far, not on a real Smart Box. Every step is read back
-    and compared, and the first thing that does not fit stops the run.
+    Restoring single presets has been tried on a Smart Box: by a copy, by a rebuild and as a reset to factory, each
+    read back as identical. A run over many presets, and a preset with left-over values in slots its effects do not
+    use, have been tried only against a simulated pedal so far. Every step is read back and compared, and the first
+    thing that does not fit stops the run.
   </p>
 
   {#if job.phase === 'reading'}

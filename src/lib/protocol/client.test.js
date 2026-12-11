@@ -1062,7 +1062,7 @@ test('the looper: what was last sent is kept in the shadow, as the pedal reports
   client.on('report', () => assert.fail('the pedal reports nothing for the looper'));
   await run(client.setLooperRecordVolume(80));
   await run(client.setLooperPlayVolume(90));
-  await run(client.setLooperPlacement('pre'));
+  await run(client.setLooperPlacement('pre', OK));
   assert.deepEqual(client.shadow.looper, { lastSent: null, recordVolume: 80, playVolume: 90, placement: 'pre' });
   await run(client.looperRecord());
   assert.deepEqual([client.shadow.looper.lastSent, pedal.looper.state], ['record', 'recording']);
@@ -1072,7 +1072,7 @@ test('the looper: what was last sent is kept in the shadow, as the pedal reports
   assert.deepEqual([client.shadow.looper.lastSent, pedal.looper.state], ['stop', 'stopped']);
   await run(client.looperDelete(OK));
   assert.deepEqual([client.shadow.looper.lastSent, pedal.looper.state], ['delete', 'empty']);
-  await run(client.setLooperPlacement('post'));
+  await run(client.setLooperPlacement('post', OK));
   assert.deepEqual(log(sent), ['CC 65 80', 'CC 66 90', 'CC 67 127', 'CC 60 127', 'CC 62 127', 'CC 62 0', 'CC 64 127', 'CC 67 0']);
   assert.deepEqual(pedal.looper, { state: 'empty', recordVolume: 80, playVolume: 90, placement: 'post' });
   // the shadow is what was sent, not the looper's state: a loop recorded on the pedal itself stays unseen
@@ -1093,11 +1093,19 @@ test('the looper: delete sends nothing without confirm: true, and values outside
   assert.throws(() => client._send([0xb0, 64, 127]), GuardError);
   for (const attempt of [
     () => client.setLooperRecordVolume(101), () => client.setLooperPlayVolume(-1), () => client.setLooperPlayVolume(1.5),
-    () => client.setLooperPlacement('middle'), () => client.setLooperPlacement(127),
+    () => client.setLooperPlacement('middle', OK), () => client.setLooperPlacement(127, OK), () => client.setLooperPlacement('middle'),
   ]) assert.throws(attempt, RangeError);
   for (const bytes of [[0xb0, 60, 0], [0xb0, 64, 0], [0xb0, 62, 64], [0xb0, 61, 127], [0xb0, 63, 127], [0xb0, 67, 1]]) assert.throws(() => client._send(bytes, OK), GuardError);
   assert.equal(sent.length, mark);
   assert.deepEqual([pedal.looper.state, client.shadow.looper.lastSent], ['playing', 'play']);
+  // the placement empties the looper: nothing is sent without confirm: true either, and the shadow keeps "not known"
+  for (const options of [undefined, {}, { confirm: false }, { confirm: 1 }]) await assert.rejects(client.setLooperPlacement('pre', options), /confirm: true/);
+  for (const value of [0, 127]) assert.throws(() => client._send([0xb0, 67, value]), GuardError);
+  assert.equal(sent.length, mark);
+  assert.deepEqual([pedal.looper.state, pedal.looper.placement, client.shadow.looper.placement], ['playing', 'post', null]);
+  // with it, the loop is gone, as on the pedal; the last transport command sent stays what it was
+  await run(client.setLooperPlacement('pre', OK));
+  assert.deepEqual([pedal.looper.state, pedal.looper.placement, client.shadow.looper.placement, client.shadow.looper.lastSent], ['empty', 'pre', 'pre', 'play']);
   clean(rig);
 });
 

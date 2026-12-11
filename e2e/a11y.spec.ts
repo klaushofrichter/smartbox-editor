@@ -114,6 +114,11 @@ test('the questions before copying a preset and deleting the loop', async ({ pag
   await page.getByRole('button', { name: 'Tuner, looper and drums' }).click();
   const tools = page.getByRole('dialog', { name: 'Tuner, looper and drums' });
   await tools.getByRole('button', { name: 'Pre (before the effects)' }).click();
+  const placement = page.getByRole('dialog', { name: 'Change Pre/Post' });
+  await expect(placement).toBeVisible();
+  await expectAccessible(page); // the question before Pre/Post, with its checkbox
+  await placement.getByRole('checkbox', { name: 'Do not ask again until this page is reloaded' }).check();
+  await placement.getByRole('button', { name: 'Change to Pre and empty the looper' }).click();
   await expect(tools.getByTestId('looper-placement-state')).toHaveText('last sent: Pre');
   await expectAccessible(page); // a pressed placement, "last sent"
   await tools.getByRole('button', { name: 'Delete the loop…' }).click();

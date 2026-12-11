@@ -27,9 +27,11 @@ test('tuner, looper screen and drum machine: sent as control changes, shown as "
   // rhythm and volume need no open drum editor, and do not start the drums (SB-022)
   const drums = tools.getByRole('region', { name: 'Drum machine' });
   await expect(tools.getByTestId('drum-editor-state')).toHaveText('nothing sent yet');
-  // the list is the ten metronome types that were tried on a pedal, and says that the pedal has more
+  // the list is the ten metronome types, and says that the pedal has no others (SB-039)
   await expect(tools.getByLabel('Metronome type').locator('option:not([disabled])')).toHaveCount(10);
-  await expect(tools.getByTestId('drum-note')).toContainText('The pedal has more rhythms; they are not yet supported');
+  await expect(tools.getByTestId('drum-note')).toContainText('These ten metronome types are all the pedal has on firmware V1.0.5');
+  await expect(tools.getByTestId('drum-note')).not.toContainText('not yet supported');
+  await expect(tools.getByTestId('drum-redraw-note')).toContainText('after you press DRUM on the pedal once around its items');
   await expect(tools.getByTestId('drum-rhythm-state')).toHaveText('nothing sent yet');
   await expect(tools.getByTestId('drum-redraw-note')).toContainText('the pedal\'s display does not redraw when a type or volume arrives');
   await tools.getByLabel('Metronome type').selectOption({ label: 'Metro 6/8' });
@@ -95,9 +97,13 @@ test('the looper: record, play, stop, volumes and Pre/Post, shown as "last sent"
   await looper.locator('form', { hasText: 'Play volume' }).getByRole('button', { name: 'Set' }).click();
   await looper.getByRole('button', { name: 'Increase Play volume' }).click();
   await expect(looper.locator('output', { hasText: 'last sent: 90' })).toBeVisible();
+  // Pre/Post asks first, since it empties the looper (SB-038)
+  const ask = page.getByRole('dialog', { name: 'Change Pre/Post' });
   await looper.getByRole('button', { name: 'Pre (before the effects)' }).click();
+  await ask.getByRole('button', { name: 'Change to Pre and empty the looper' }).click();
   await expect(looper.getByTestId('looper-placement-state')).toHaveText('last sent: Pre');
   await expect(looper.getByRole('button', { name: 'Pre (before the effects)' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(looper.getByTestId('looper-transport-state')).toHaveText('last sent: a change of Pre/Post, which empties the looper');
   await expect.poll(() => sim(page, 'looper')).toEqual({ state: 'empty', recordVolume: 80, playVolume: 90, placement: 'pre' });
 
   await looper.getByRole('button', { name: 'Record', exact: true }).click();
@@ -110,14 +116,18 @@ test('the looper: record, play, stop, volumes and Pre/Post, shown as "last sent"
   await expect(looper.getByTestId('looper-transport-state')).toHaveText('last sent: stop');
   await expect.poll(() => sim(page, 'looper.state')).toBe('stopped');
   await looper.getByRole('button', { name: 'Post (after the effects)' }).click();
+  await ask.getByRole('button', { name: 'Change to Post and empty the looper' }).click();
   await expect(looper.getByTestId('looper-placement-state')).toHaveText('last sent: Post');
+  // as on the pedal: the stopped loop is gone, and the panel says what the editor did
+  await expect.poll(() => sim(page, 'looper.state')).toBe('empty');
+  await expect(looper.getByTestId('looper-transport-state')).toHaveText('last sent: stop, then a change of Pre/Post, which empties the looper');
 
   expect(await controlChanges(page)).toEqual([
     [0xb0, 59, 127], [0xb0, 65, 80], [0xb0, 66, 89], [0xb0, 66, 90], [0xb0, 67, 127], [0xb0, 60, 127], [0xb0, 62, 127], [0xb0, 62, 0], [0xb0, 67, 0],
   ]);
   // a footswitch on the pedal starts the loop again: the editor does not notice, and keeps saying what it sent
   await page.evaluate(() => window.__pedal!.sim.hand.setLooperState({ state: 'playing', playVolume: 10 }));
-  await expect(looper.getByTestId('looper-transport-state')).toHaveText('last sent: stop');
+  await expect(looper.getByTestId('looper-transport-state')).toHaveText('last sent: stop, then a change of Pre/Post, which empties the looper');
   await expect(looper.locator('output', { hasText: 'last sent: 90' })).toBeVisible();
   // none of this is part of a preset: no unsaved mark, and nothing but control changes went out after connecting
   await expect(page.getByTestId('current-preset')).not.toContainText('*');
@@ -156,6 +166,63 @@ test('the looper: deleting the loop asks first, and sends nothing without the ye
   expect(await controlChanges(page)).toEqual([...sent, [0xb0, 64, 127]]);
   // the tools panel is still there under the question
   await expect(looper).toBeVisible();
+});
+
+// Seen on a pedal (11 December 2026): a stopped loop was gone after Post was changed to Pre; the volumes left it.
+test('the looper: changing Pre/Post asks first, sends nothing without the yes, and can be told not to ask again', async ({ page }) => {
+  await connect(page);
+  await page.getByRole('button', { name: 'Tuner, looper and drums' }).click();
+  const looper = page.getByRole('dialog', { name: 'Tuner, looper and drums' }).getByRole('region', { name: 'Looper' });
+  await expect(looper.getByTestId('looper-placement-note')).toHaveText('Changing Pre/Post empties the looper on the pedal: a loop in it is deleted. The record and play volume leave it alone.');
+  await looper.getByRole('button', { name: 'Record', exact: true }).click();
+  await looper.getByRole('button', { name: 'Play', exact: true }).click();
+  await looper.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect.poll(() => sim(page, 'looper.state')).toBe('stopped');
+  // the volumes ask nothing and leave the loop
+  await looper.getByRole('spinbutton', { name: 'Record volume' }).fill('80');
+  await looper.getByRole('spinbutton', { name: 'Record volume' }).press('Enter');
+  await expect(looper.locator('output', { hasText: 'last sent: 80' })).toBeVisible();
+  const sent = [[0xb0, 60, 127], [0xb0, 62, 127], [0xb0, 62, 0], [0xb0, 65, 80]];
+  expect(await sim(page, 'looper.state')).toBe('stopped');
+
+  const ask = page.getByRole('dialog', { name: 'Change Pre/Post' });
+  // the dialog open: nothing sent. Cancel, the close button, Escape and a click beside the dialog: nothing sent
+  for (const leave of ['Cancel', 'Close', 'Escape', 'outside']) {
+    await looper.getByRole('button', { name: 'Pre (before the effects)' }).click();
+    await expect(ask).toContainText('Changing Pre/Post deletes the loop on the pedal.');
+    await expect(ask).toContainText('The editor cannot see whether the looper holds a loop, so it asks every time.');
+    expect(await controlChanges(page)).toEqual(sent);
+    if (leave === 'outside') {
+      await page.mouse.click(4, 4);
+      await expect(ask).toBeVisible(); // a question is not answered by a click beside it (SB-040)
+      await ask.getByRole('button', { name: 'Cancel' }).click();
+    } else if (leave === 'Escape') await page.keyboard.press('Escape');
+    else await ask.getByRole('button', { name: leave }).click();
+    await expect(ask).toBeHidden();
+    expect(await controlChanges(page)).toEqual(sent);
+  }
+  expect(await sim(page, 'looper')).toMatchObject({ state: 'stopped', placement: 'post' });
+  await expect(looper.getByTestId('looper-placement-state')).toHaveText('nothing sent yet');
+
+  await looper.getByRole('button', { name: 'Pre (before the effects)' }).click();
+  await ask.getByRole('button', { name: 'Change to Pre and empty the looper' }).click();
+  await expect(ask).toBeHidden();
+  await expect(looper.getByTestId('looper-placement-state')).toHaveText('last sent: Pre');
+  await expect.poll(() => sim(page, 'looper')).toMatchObject({ state: 'empty', placement: 'pre' });
+  expect(await controlChanges(page)).toEqual([...sent, [0xb0, 67, 127]]);
+
+  // asked again the next time; "do not ask again" holds until the page is reloaded
+  await looper.getByRole('button', { name: 'Post (after the effects)' }).click();
+  await ask.getByRole('checkbox', { name: 'Do not ask again until this page is reloaded' }).check();
+  await ask.getByRole('button', { name: 'Change to Post and empty the looper' }).click();
+  await expect(looper.getByTestId('looper-placement-state')).toHaveText('last sent: Post');
+  await looper.getByRole('button', { name: 'Pre (before the effects)' }).click();
+  await expect(looper.getByTestId('looper-placement-state')).toHaveText('last sent: Pre');
+  await expect(ask).toBeHidden();
+  expect(await controlChanges(page)).toEqual([...sent, [0xb0, 67, 127], [0xb0, 67, 0], [0xb0, 67, 127]]);
+  // the tools panel is still there under the question, and nothing but control changes went out
+  await expect(looper).toBeVisible();
+  expect(await receivedOpcodes(page)).toEqual(['12 43', '12 41', '12 43', '12 10', '12 40']);
 });
 
 test('backup: all 100 presets into a file with read requests only; the file compares equal with the pedal', async ({ page }) => {
