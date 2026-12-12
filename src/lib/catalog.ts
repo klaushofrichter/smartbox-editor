@@ -24,6 +24,7 @@
 // kept and ignored.
 import { indexCatalog, MODULE_COUNT, NOTE_DIVISIONS, PARAMETER_LIMIT, PARAMETER_SLOTS } from './protocol/index.js';
 import demoCatalog from './catalog/demo-catalog.json';
+import { errorText } from './files';
 
 export interface CatalogParam {
   id: number;
@@ -97,7 +98,7 @@ export function validateCatalog(data: unknown): CatalogFile {
   try {
     indexCatalog(forLibrary(file)!);
   } catch (e) {
-    throw new Error(e instanceof Error ? e.message : String(e));
+    throw new Error(errorText(e));
   }
   for (const module of file.modules) {
     if (module.id < 0 || module.id >= MODULE_COUNT) throw new Error(`module number ${module.id} is not 0 to ${MODULE_COUNT - 1}`);
@@ -153,7 +154,7 @@ export function acceptShipped(data: unknown, notices = ''): Shipped {
     if (catalog.invented) throw new Error('it is marked as invented');
     return { catalog, problem: '', notices };
   } catch (e) {
-    return { catalog: null, problem: `public-catalog.json was not accepted: ${e instanceof Error ? e.message : String(e)}`, notices };
+    return { catalog: null, problem: `public-catalog.json was not accepted: ${errorText(e)}`, notices };
   }
 }
 
@@ -166,7 +167,7 @@ let shippedOnce: Promise<Shipped> | undefined;
 export function loadShipped(): Promise<Shipped> {
   shippedOnce ??= import('./catalog/shipped').then(
     (m) => acceptShipped(m.catalog, m.notices),
-    (e) => ({ catalog: null, problem: `The shipped catalogue could not be loaded: ${e instanceof Error ? e.message : String(e)}`, notices: '' }),
+    (e) => ({ catalog: null, problem: `The shipped catalogue could not be loaded: ${errorText(e)}`, notices: '' }),
   );
   return shippedOnce;
 }

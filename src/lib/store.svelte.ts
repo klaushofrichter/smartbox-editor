@@ -16,17 +16,17 @@
 //   renames of the run (src/lib/restore.ts runs them and reads everything back).
 // - Everything is sent by the protocol library's client, behind its send guard. This file never builds bytes.
 import {
-  ClientStoppedError, CLONE_MODULE, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, MODULES, NOTE_DIVISIONS, indexCatalog, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
+  ClientStoppedError, CLONE_MODULE, EXPRESSION_TARGETS, FOOTSWITCH_TARGETS, JACK, MODULES, NOTE_DIVISIONS, NotAcknowledgedError, PedalSilentError, PRESET_COUNT,
   SETTING_BY_KEY, TEMPO_MAX, TEMPO_MIN, USER_PRESET_COUNT, VerifyError, isValidName, presetLabel,
 } from './protocol/index.js';
 import type { SmartBoxClient } from './protocol/index.js';
 import type { Preset, Settings } from './protocol/messages.js';
-import { chooseCatalog, clearUserCatalog, forLibrary, indexOf, paramName, saveUserCatalog, shippedCatalog, snap, type CatalogFile, type CatalogIndex, type CatalogOrigin, type CatalogParam } from './catalog';
+import { chooseCatalog, clearUserCatalog, indexOf, paramName, saveUserCatalog, shippedCatalog, snap, type CatalogFile, type CatalogIndex, type CatalogOrigin, type CatalogParam } from './catalog';
 import { backupFilename, compareBackup, makeBackup, type BackupFile, type CompareRow, type StoredPreset } from './backups';
 import { planRestore, reportFilename, restoreReport, runRestore, summary, writes, type LiveStep, type PlanRow, type RestoreIO, type RestoreMode, type RowResult, type RunResult } from './restore';
 import { moveModule } from './chain';
 import { connectSimulated, connectUsb, ConnectError, midiPermission, watchPedal, type ConnectOptions, type Connection, type PedalWatch } from './device';
-import { presetDiff, type DiffRow } from './diff';
+import { bit, presetDiff, type DiffRow } from './diff';
 import { errorText } from './files';
 import { SILENCE_ADVICE } from './silence';
 import { TrafficDecoder, type LogEntry } from './log';
@@ -176,7 +176,7 @@ export class Editor {
   backupFresh = $state(false);
   private restorePedal: StoredPreset[] | null = null;
   private cancelRestore = false;
-  log: LogEntry[] = $state([]);
+  log = $state.raw<LogEntry[]>([]);
   question = $state.raw<Question | null>(null);
   /** The yes to "changing Pre/Post empties the looper" with "do not ask again": kept until the page is reloaded. */
   private placementYes: { remember: boolean } | null = null;
@@ -227,6 +227,8 @@ export class Editor {
   private releasedAt = -Infinity;
   /** Where `settings` came from: the pedal's last answer to a settings read. */
   private settingsSource: unknown = null;
+  /** Where `names` came from: the client's last list of names. */
+  private namesSource: unknown = null;
 
   get ready() {
     return this.status === 'ready';
@@ -248,9 +250,10 @@ export class Editor {
     this.addLog({ dir: 'note', hex: '', text, warn });
   }
 
-  private addLog(line: Omit<LogEntry, 'seq' | 'at'>) {
-    this.log.push({ ...line, seq: ++this.seq, at: Date.now() - started });
-    if (this.log.length > LOG_LIMIT) this.log.splice(0, this.log.length - LOG_LIMIT);
+  private addLog(...lines: Omit<LogEntry, 'seq' | 'at'>[]) {
+    if (!lines.length) return;
+    const at = Date.now() - started;
+    this.log = [...this.log, ...lines.map((line) => ({ ...line, seq: ++this.seq, at }))].slice(-LOG_LIMIT);
   }
 
   clearLog() {
@@ -258,7 +261,7 @@ export class Editor {
   }
 
   private traffic = (direction: 'out' | 'in', bytes: Uint8Array) => {
-    for (const line of direction === 'out' ? this.decoder.sent(bytes) : this.decoder.received(bytes)) this.addLog(line);
+    this.addLog(...(direction === 'out' ? this.decoder.sent(bytes) : this.decoder.received(bytes)));
     if (this.conn?.pedal) this.simRefused = this.conn.pedal.rejected.length;
   };
 
@@ -288,9 +291,14 @@ export class Editor {
     if (present) return this.connectSoon();
     // gone: a pedal that comes back may be connected to once more
     this.autoSpent = false;
+    this.cancelAutoConnect();
+  };
+
+  /** No automatic connection is waiting any more. */
+  private cancelAutoConnect() {
     clearTimeout(this.autoTimer);
     this.returningSoon = false;
-  };
+  }
 
   /**
    * The pedal was plugged in: connect to it by itself, once. Not before the ports have rested since the editor let
@@ -317,8 +325,7 @@ export class Editor {
    */
   async connect(kind: 'usb' | 'simulated'): Promise<boolean> {
     if (this.status === 'connecting') return false;
-    clearTimeout(this.autoTimer);
-    this.returningSoon = false;
+    this.cancelAutoConnect();
     // one attempt per plugging-in, whoever made it (a click while no pedal is there uses none up)
     if (kind === 'usb' && this.watch?.present() !== false) this.autoSpent = true;
     await this.disconnect();
@@ -326,9 +333,7 @@ export class Editor {
     this.kind = kind; // the page shows at once what it is connecting to (the demo's marks), while the catalogue loads
     this.notice = '';
     const { catalog, origin } = await chooseCatalog(kind, this.shipped);
-    this.catalog = catalog;
-    this.catalogOrigin = origin;
-    this.index = catalog ? indexOf(catalog) : null;
+    this.useCatalog(catalog, origin);
     this.decoder = new TrafficDecoder();
     let conn: Connection | undefined;
     try {
@@ -343,7 +348,7 @@ export class Editor {
         this.auto = true;
         this.watch ??= conn.watch(this.onPorts);
       }
-      this.note(`Connected to ${conn.name}. ${origin === 'none' ? 'No effect catalogue: effects and parameters are shown as numbers.' : `Effect catalogue: ${this.catalogTitle()}.`}`);
+      this.note(`Connected to ${conn.name}. ${this.catalogNote()}`);
       conn.pedal?.open();
       this.onConnection?.(conn);
       await conn.client.readAll();
@@ -370,6 +375,16 @@ export class Editor {
     } finally {
       this.connectingNote = '';
     }
+  }
+
+  private useCatalog(catalog: CatalogFile | null, origin: CatalogOrigin) {
+    this.catalog = catalog;
+    this.catalogOrigin = origin;
+    this.index = catalog ? indexOf(catalog) : null;
+  }
+
+  private catalogNote(): string {
+    return this.catalogOrigin === 'none' ? 'No effect catalogue: effects and parameters are shown as numbers.' : `Effect catalogue: ${this.catalogTitle()}.`;
   }
 
   catalogTitle(): string {
@@ -424,7 +439,11 @@ export class Editor {
     this.current = shadow.currentPreset;
     this.live = plain(shadow.live);
     this.dirty = this.local === true ? true : shadow.dirty ?? this.local;
-    this.names = shadow.names ? shadow.names.slice() : [];
+    if (shadow.names !== this.namesSource) {
+      // the client replaces the list with every read; it never changes it in place
+      this.namesSource = shadow.names;
+      this.names = shadow.names ? shadow.names.slice() : [];
+    }
     if (shadow.settings !== this.settingsSource) {
       // a new answer to a settings read: the client keeps each answer as an object of its own
       this.settingsSource = shadow.settings;
@@ -465,6 +484,7 @@ export class Editor {
     this.live = null;
     this.dirty = null;
     this.names = [];
+    this.namesSource = null;
     this.settings = null;
     this.settingsSource = null;
     this.settingsReadAt = null;
@@ -479,8 +499,7 @@ export class Editor {
   /** The Disconnect button: the editor then stays disconnected until Connect is used or the page is opened again. */
   async disconnectByUser() {
     this.auto = false;
-    clearTimeout(this.autoTimer);
-    this.returningSoon = false;
+    this.cancelAutoConnect();
     await this.disconnect();
   }
 
@@ -505,8 +524,7 @@ export class Editor {
   async reconnect(): Promise<boolean> {
     const kind = this.kind;
     if (!kind || this.status === 'connecting') return false;
-    clearTimeout(this.autoTimer);
-    this.returningSoon = false;
+    this.cancelAutoConnect();
     await this.disconnect();
     if (kind === 'usb' && this.portRest > 0) {
       this.status = 'connecting';
@@ -630,16 +648,23 @@ export class Editor {
   /** Select a preset. With unsaved changes the user is asked first: selecting discards them, on the pedal too. */
   async select(index: number): Promise<void> {
     if (!this.ready || index < 0 || index >= PRESET_COUNT) return;
-    if (this.dirty && this.current !== null) {
-      const ok = await this.ask<'discard'>({ kind: 'discard', index: this.current, label: presetLabel(this.current), target: presetLabel(index) });
-      if (!ok) return;
-    }
-    const done = await this.run(`Selecting ${presetLabel(index)}`, (client) => client.selectPreset(index));
-    if (done !== undefined) {
-      // a selected preset is loaded as stored, also when it is the current one again
-      this.local = null;
-      this.sync();
-    }
+    if (!(await this.mayDiscard(presetLabel(index)))) return;
+    await this.reselect(index, `Selecting ${presetLabel(index)}`);
+  }
+
+  /** With unsaved changes, asks whether `target` may discard them; true when there are none or the answer is yes. */
+  private async mayDiscard(target: string): Promise<boolean> {
+    if (!this.dirty || this.current === null) return true;
+    return !!(await this.ask<'discard'>({ kind: 'discard', index: this.current, label: presetLabel(this.current), target }));
+  }
+
+  /** Selects a preset; it is then loaded as stored, also when it is the current one again. */
+  private async reselect(index: number, what: string): Promise<boolean> {
+    const done = await this.run(what, (client) => client.selectPreset(index));
+    if (done === undefined) return false;
+    this.local = null;
+    this.sync();
+    return true;
   }
 
   step(direction: 1 | -1) {
@@ -733,7 +758,7 @@ export class Editor {
   // The live sound
 
   moduleOn(module: number): boolean {
-    return !!this.live && ((this.live.enabledMask >>> module) & 1) === 1;
+    return !!this.live && bit(this.live.enabledMask, module);
   }
 
   setModule(module: number, on: boolean) {
@@ -793,7 +818,7 @@ export class Editor {
 
   /** Whether `module` is assigned to a footswitch (0 left, 1 right), as the live sound says. */
   footswitchHas(footswitch: number, module: number): boolean {
-    return !!this.live && (((this.live.footswitchMasks[footswitch] ?? 0) >>> module) & 1) === 1;
+    return !!this.live && bit(this.live.footswitchMasks[footswitch] ?? 0, module);
   }
 
   /**
@@ -872,12 +897,17 @@ export class Editor {
 
   // The looper (SB-018). No read shows it, so the panel shows what was last sent and says so.
 
-  /** A transport command went out: the placement is no longer the last thing sent to the looper. */
-  private async transport(what: string, send: (client: SmartBoxClient) => Promise<unknown>) {
-    const done = await this.run(what, async (client) => {
+  /** Runs an action whose result is not needed: whether it went through. */
+  private async sent(what: string, send: (client: SmartBoxClient) => Promise<unknown>): Promise<boolean> {
+    return (await this.run(what, async (client) => {
       await send(client);
       return true;
-    });
+    })) === true;
+  }
+
+  /** A transport command went out: the placement is no longer the last thing sent to the looper. */
+  private async transport(what: string, send: (client: SmartBoxClient) => Promise<unknown>) {
+    const done = await this.sent(what, send);
     if (done) this.looperEmptied = false;
     return done;
   }
@@ -899,12 +929,7 @@ export class Editor {
     if (!this.ready) return false;
     const ok = await this.ask<'deleteLoop'>({ kind: 'deleteLoop' });
     if (!ok) return false;
-    const done = await this.run('Looper: delete', async (client) => {
-      await client.looperDelete({ confirm: true });
-      return true;
-    });
-    if (done) this.looperEmptied = false;
-    return done === true;
+    return this.transport('Looper: delete', (client) => client.looperDelete({ confirm: true }));
   }
 
   get looperRecordVolume(): number | null {
@@ -933,12 +958,9 @@ export class Editor {
     const answer = this.placementYes ?? (await this.ask<'placement'>({ kind: 'placement', placement }));
     if (!answer) return false;
     if (answer.remember) this.placementYes = answer;
-    const done = await this.run(`Putting the looper ${placement === 'pre' ? 'before' : 'after'} the effects (this empties the looper)`, async (client) => {
-      await client.setLooperPlacement(placement, { confirm: true });
-      return true;
-    });
+    const done = await this.sent(`Putting the looper ${placement === 'pre' ? 'before' : 'after'} the effects (this empties the looper)`, (client) => client.setLooperPlacement(placement, { confirm: true }));
     if (done) this.looperEmptied = true;
-    return done === true;
+    return done;
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -1003,11 +1025,15 @@ export class Editor {
   /** All presets of the pedal as a backup. */
   async backup(): Promise<{ filename: string; backup: BackupFile } | null> {
     const presets = await this.readAllPresets('Reading the presets');
-    if (!presets) return null;
+    return presets && this.backupOf(presets, `Backup: read ${presets.length} presets from the pedal.`);
+  }
+
+  /** The presets as a backup file; writing it lets a restore start (SB-030). */
+  private backupOf(presets: StoredPreset[], note: string): { filename: string; backup: BackupFile } {
     const created = new Date();
     const backup = makeBackup(presets, { created, app: APP_VERSION, firmware: this.settings?.firmwareText ?? null });
-    this.note(`Backup: read ${presets.length} presets from the pedal.`);
     this.backupFresh = true;
+    this.note(note);
     return { filename: backupFilename(created), backup };
   }
 
@@ -1057,7 +1083,8 @@ export class Editor {
     const original = this.current;
     const stats = { ...client.stats };
     show({ phase: 'running', chosen: chosen.map((row) => row.index) });
-    this.note(`Restore: ${chosen.filter(writes).length} user ${chosen.filter(writes).length === 1 ? 'preset' : 'presets'} will be overwritten (${request.mode === 'factory' ? 'reset to factory' : `from ${job.source}`}).`);
+    const writing = chosen.filter(writes).length;
+    this.note(`Restore: ${writing} user ${writing === 1 ? 'preset' : 'presets'} will be overwritten (${request.mode === 'factory' ? 'reset to factory' : `from ${job.source}`}).`);
     this.storedChanged(); // from here on the backup is of what the pedal held before
     // What a failed read-back of the library says. The run reads the stored preset itself and judges it, so this
     // does not stop it; but the library ends its own check there, before it reads the preset names, so it is
@@ -1169,11 +1196,7 @@ export class Editor {
    */
   restoreBackup(): { filename: string; backup: BackupFile } | null {
     if (!this.restorePedal || this.restoreJob?.phase !== 'plan') return null;
-    const created = new Date();
-    const backup = makeBackup(this.restorePedal, { created, app: APP_VERSION, firmware: this.settings?.firmwareText ?? null });
-    this.backupFresh = true;
-    this.note('Backup: the presets read for the restore plan were saved as a backup file.');
-    return { filename: backupFilename(created), backup };
+    return this.backupOf(this.restorePedal, 'Backup: the presets read for the restore plan were saved as a backup file.');
   }
 
   /** Stop a running restore after the preset that is under way. */
@@ -1196,12 +1219,7 @@ export class Editor {
    */
   async discardAfterRestore(): Promise<boolean> {
     const index = this.current;
-    if (index === null) return false;
-    const done = await this.run(`Selecting ${presetLabel(index)} again`, (client) => client.selectPreset(index));
-    if (done === undefined) return false;
-    this.local = null;
-    this.sync();
-    return true;
+    return index !== null && this.reselect(index, `Selecting ${presetLabel(index)} again`);
   }
 
   /** A backup against what the pedal holds now. */
@@ -1297,14 +1315,12 @@ export class Editor {
     const conn = this.conn;
     const { catalog, origin } = await chooseCatalog(kind, this.shipped);
     if (this.conn !== conn || this.kind !== kind) return;
-    this.catalog = catalog;
-    this.catalogOrigin = origin;
-    this.index = catalog ? indexOf(catalog) : null;
+    this.useCatalog(catalog, origin);
     this.edits = {};
     this.jobs.clear();
-    const library = forLibrary(catalog);
-    if (conn) conn.client.catalog = library ? indexCatalog(library) : null;
-    this.note(origin === 'none' ? 'No effect catalogue: effects and parameters are shown as numbers.' : `Effect catalogue: ${this.catalogTitle()}, in use from now on.`);
+    // the same index the editor uses (indexOf is the library's indexCatalog)
+    if (conn) conn.client.catalog = this.index as unknown as SmartBoxClient['catalog'];
+    this.note(origin === 'none' ? this.catalogNote() : `Effect catalogue: ${this.catalogTitle()}, in use from now on.`);
   }
 }
 

@@ -3,6 +3,9 @@
 import {
   Assembler, CONTROL_CHANGES, MidiSplitter, MODULES, SETTING_BY_TAG, decodeFrame, hexBytes, parsePedalMessage, presetLabel,
 } from './protocol/index.js';
+import { plain as number } from './diff';
+import { errorText } from './files';
+import { readF32 as f32, readI32 as i32, readU32 as u32 } from './protocol/bytes.js';
 
 export interface LogEntry {
   seq: number;
@@ -17,12 +20,8 @@ export interface LogEntry {
   warn: boolean;
 }
 
-const u32 = (d: Uint8Array, at: number) => new DataView(d.buffer, d.byteOffset, d.byteLength).getUint32(at, true);
-const i32 = (d: Uint8Array, at: number) => new DataView(d.buffer, d.byteOffset, d.byteLength).getInt32(at, true);
-const f32 = (d: Uint8Array, at: number) => new DataView(d.buffer, d.byteOffset, d.byteLength).getFloat32(at, true);
 const label = (index: number) => (index >= 0 && index < 100 ? presetLabel(index) : `preset ${index}`);
 const moduleName = (m: number) => MODULES[m] ?? `module ${m}`;
-const number = (v: number) => Number(v.toFixed(3)).toString();
 const nameIn = (d: Uint8Array, from: number, to: number) => {
   const field = d.subarray(from, to);
   const end = field.indexOf(0) < 0 ? field.length : field.indexOf(0);
@@ -68,7 +67,7 @@ export function describePedalMessage(d: Uint8Array): { text: string; warn: boole
   try {
     m = parsePedalMessage(d);
   } catch (e) {
-    return { text: `not understood: ${e instanceof Error ? e.message : String(e)}`, warn: true };
+    return { text: `not understood: ${errorText(e)}`, warn: true };
   }
   switch (m.type) {
     case 'ack':
@@ -139,7 +138,7 @@ export class TrafficDecoder {
       try {
         frame = decodeFrame(item.bytes);
       } catch (e) {
-        lines.push({ dir: 'in', hex: shortHex(item.bytes), text: `damaged frame: ${e instanceof Error ? e.message : String(e)}`, warn: true });
+        lines.push({ dir: 'in', hex: shortHex(item.bytes), text: `damaged frame: ${errorText(e)}`, warn: true });
         continue;
       }
       const { message, error } = this.assembler.push(frame);

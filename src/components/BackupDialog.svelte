@@ -2,7 +2,7 @@
   // Backups: read all 100 presets into a file, look at a backup file, and compare it with the pedal. Only read
   // requests are sent from here. Restoring (a backup's user presets, or the factory presets onto the user presets)
   // starts here and continues in its own dialog, which shows the plan and asks before anything is written.
-  import { parseBackup, type BackupFile, type CompareRow } from '../lib/backups';
+  import { backupText, parseBackup, type BackupFile, type CompareRow } from '../lib/backups';
   import { downloadText, errorText } from '../lib/files';
   import { USER_PRESET_COUNT, presetLabel } from '../lib/protocol/index.js';
   import { editor } from '../lib/store.svelte';
@@ -35,7 +35,7 @@
       if (!editor.stopReason) problem = 'The backup was not finished; no file was written.';
       return;
     }
-    downloadText(result.filename, `${JSON.stringify(result.backup, null, 1)}\n`);
+    downloadText(result.filename, backupText(result.backup));
     message = `Saved ${result.filename} with ${result.backup.presets.length} presets. Keep the file somewhere safe.`;
     opened = result;
     compared = null;

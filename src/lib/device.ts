@@ -7,6 +7,7 @@ import { connectWebMidi, DEFAULT_PORT_NAME } from './protocol/webmidi.js';
 import { SimulatedPedal } from './protocol/sim/pedal.js';
 import { forLibrary, type CatalogFile } from './catalog';
 import { createDemoState } from './demo';
+import { errorText } from './files';
 
 /** Sees every byte in both directions, for the activity log. */
 export type Tap = (direction: 'out' | 'in', bytes: Uint8Array) => void;
@@ -148,7 +149,7 @@ export async function connectUsb({ catalog, tap, onLost, timeouts }: ConnectOpti
         if (name === 'NotAllowedError' || name === 'SecurityError') {
           throw new ConnectError('The browser did not allow MIDI with System Exclusive for this page. Allow "MIDI devices" for this site in the address bar, then connect again.');
         }
-        throw new ConnectError(`The browser could not open MIDI: ${e instanceof Error ? e.message : String(e)}`);
+        throw new ConnectError(`The browser could not open MIDI: ${errorText(e)}`);
       }
       const inputs = Array.from(access.inputs.values()).filter(matches);
       const outputs = Array.from(access.outputs.values()).filter(matches);
@@ -190,7 +191,7 @@ export async function connectUsb({ catalog, tap, onLost, timeouts }: ConnectOpti
   } catch (e) {
     unlisten();
     // as ge150pro-editor says it for a pedal another program holds
-    throw e instanceof ConnectError ? e : new ConnectError(`Could not open the Smart Box (${e instanceof Error ? e.message : String(e)}). It is probably in use by another program or another browser tab; close that and connect again.`);
+    throw e instanceof ConnectError ? e : new ConnectError(`Could not open the Smart Box (${errorText(e)}). It is probably in use by another program or another browser tab; close that and connect again.`);
   }
   const input = connection.input as MidiPortLike;
   listen(input, 'statechange', () => {

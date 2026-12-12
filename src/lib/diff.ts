@@ -14,9 +14,11 @@ export interface DiffRow {
 }
 
 const onOff = (on: boolean) => (on ? 'on' : 'off');
-const bit = (mask: number, n: number) => ((mask >>> n) & 1) === 1;
+/** Bit `n` of a mask is set. */
+export const bit = (mask: number, n: number) => ((mask >>> n) & 1) === 1;
 const same = (a: number, b: number) => Math.fround(a) === Math.fround(b);
-const plain = (v: number) => Number(v.toFixed(3)).toString();
+/** A raw value as text, to three decimals at most. */
+export const plain = (v: number) => Number(v.toFixed(3)).toString();
 const chainText = (chain: number[]) => chain.filter((m) => m !== CLONE_MODULE).map((m) => MODULES[m] ?? `#${m}`).join(' → ');
 
 /** The rows that differ between `before` and `after`; empty when the two hold the same sound. */

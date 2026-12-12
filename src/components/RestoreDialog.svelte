@@ -2,6 +2,7 @@
   // A restore from its plan to its result (the store's `restore`, src/lib/restore.ts). Before the one question at
   // the bottom of the plan only reads are sent. The question needs a backup written in this session and names how
   // many presets are overwritten; while the run is under way the dialog cannot be closed.
+  import { backupText } from '../lib/backups';
   import { downloadText } from '../lib/files';
   import { OUTCOME_LABEL, summary, writes, type PlanRow } from '../lib/restore';
   import { editor, type RestoreJob } from '../lib/store.svelte';
@@ -40,7 +41,7 @@
   function saveBackup() {
     const result = editor.restoreBackup();
     if (!result) return;
-    downloadText(result.filename, `${JSON.stringify(result.backup, null, 1)}\n`);
+    downloadText(result.filename, backupText(result.backup));
     backupNote = `Saved ${result.filename}: the 100 presets as the pedal holds them now. Keep the file somewhere safe.`;
   }
 
