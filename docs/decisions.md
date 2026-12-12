@@ -559,3 +559,8 @@ that acts on them.
   acknowledgement gives none.
   (3) The unit tests use the library's store timing instead of a shortened one. The hardware status in About says
   what happened on the pedal.
+  (4) The same sync brings three fixes from a code review of the library (not seen on a pedal): a late
+  acknowledgement of an earlier write no longer completes the write that is waiting; the `12 43` check after a
+  missing acknowledgement is asked once more before the client stops (so the editor's "the pedal stopped
+  answering" banner comes after write, `12 43`, `12 43`); and a broken frame from other traffic no longer makes
+  the editor's own late answer look like another program ("Another program seems to be talking to the pedal").

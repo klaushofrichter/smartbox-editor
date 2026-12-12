@@ -122,18 +122,23 @@ The client is transport-agnostic: `send(bytes)` out, `receive(bytes)` in. It fol
    count has arrived in order with a valid CRC; a write is complete with `14 08 00`.
 2. A read without a complete answer within 1 s is asked once more.
 3. A write without an acknowledgement within 1 s is **not repeated**. The client sends `12 43`; a held
-   acknowledgement arrives with its answer, and the write counts as acknowledged.
-4. If that fails too, the client stops: the call rejects with `PedalSilentError`, the `stopped` event fires,
+   acknowledgement arrives with its answer, and the write counts as acknowledged. This check is a read like any
+   other: without a complete answer it is asked once more (rule 2).
+4. If the check gets no complete answer twice, the client stops: the call rejects with `PedalSilentError`, the `stopped` event fires,
    and every later call rejects with `ClientStoppedError` without sending anything, until `resume()`.
 
 A write that got no acknowledgement although the pedal answers rejects with `NotAcknowledgedError`; whether it
-was applied is then unknown, and a read shows it. `14 08 01`, which can arrive shortly after a port is opened,
+was applied is then unknown, and a read shows it. So does a write whose check got an answer that does not fit the
+specification. Acknowledgements carry nothing that says which write they answer: one that arrives while a write
+is waiting, when an earlier write's acknowledgement is still owed (below), is taken as the earlier one's, and the
+waiting write goes on waiting for its own. If none comes, it rejects with `NotAcknowledgedError` and no further
+acknowledgement is owed for it, so the count does not drift. `14 08 01`, which can arrive shortly after a port is opened,
 is reported as a `stray` event and never counts as an acknowledgement.
 
 **Late answers are told apart from somebody else's traffic.** An answer can arrive after the client stopped
 waiting for it: seen on the pedal 1.5 s late, when the client had asked again and both answers came. For each of
-its own messages that ran into the time limit with nothing received, the client excuses one late answer of that
-kind for `timeouts.lateAnswer` (10 s): it fires `lateAnswer` (`{ kind: 'read' | 'ack', opcode, type }`), counts
+its own messages that ran into the time limit, the client excuses one late answer of that kind (also when a
+broken frame arrived meanwhile: it may have been other traffic) for `timeouts.lateAnswer` (10 s): it fires `lateAnswer` (`{ kind: 'read' | 'ack', opcode, type }`), counts
 it in `stats.lateAnswers`, and drops it without touching the shadow. Only what has no question of this client
 behind it is still reported as before: an answer to a read it never sent as a `report` with the answer's type,
 an acknowledgement without a write as `stray` with status 0. That is another program on the port.

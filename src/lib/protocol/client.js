@@ -334,14 +334,18 @@ export class SmartBoxClient {
     }
     const pending = this._pending;
     if (parsed.type === 'ack') {
-      if (parsed.status === 0 && pending && pending.kind === 'write') {
-        pending.done({ ok: true, reports: pending.reports });
-      } else if (parsed.status === 0 && pending && pending.wantAck && !pending.ackSeen) {
+      if (parsed.status === 0 && pending && pending.wantAck && !pending.ackSeen) {
         this._settleOwed('ack'); // the held acknowledgement the rule-3 check waits for
         pending.ackSeen = true;
       } else if (parsed.status === 0 && this._settleOwed('ack')) {
-        // The acknowledgement of a write this client gave up on, later than the rule-3 check allows for.
+        // The acknowledgement of a write this client gave up on, later than the rule-3 check allows for. It is
+        // that write's, not the one now waiting: acknowledgements carry nothing that says which write they
+        // answer, and they come in order. Taking it for the waiting write would let a write that was never
+        // applied count as done. The waiting write goes on waiting for its own.
+        if (pending && pending.kind === 'write') pending.tookEarlierAck = true;
         this._lateAnswer('ack', 0x1408, 'ack');
+      } else if (parsed.status === 0 && pending && pending.kind === 'write') {
+        pending.done({ ok: true, reports: pending.reports });
       } else {
         // 14 08 01 arrives about 0.3 s after the port is opened (section 4.1). It is never taken as the
         // acknowledgement of a write: only status 0 means "accepted".
@@ -504,6 +508,7 @@ export class SmartBoxClient {
         reports: [],
         broken: false,
         ackSeen: false,
+        tookEarlierAck: false,
         wantAck,
         done: (result) => {
           if (this._pending !== pending) return;
@@ -514,8 +519,12 @@ export class SmartBoxClient {
       };
       this._pending = pending;
       timer = this._timers.setTimeout(() => {
-        // Nothing came at all: the answer may still be on its way (a broken one has arrived, in pieces).
-        if (!pending.broken) this._owe(kind === 'write' ? 'ack' : opcode);
+        // The answer may still be on its way, so one late answer of this kind is excused. Also when a framing
+        // error was seen meanwhile: it may have come from other traffic on the port, and the client cannot tell
+        // (an excused answer that never comes only lapses after `timeouts.lateAnswer`). Not for a write whose
+        // acknowledgement was taken for an earlier write's: one acknowledgement did come after it, so owing
+        // another would make each following write's acknowledgement look late in turn.
+        if (!pending.tookEarlierAck) this._owe(kind === 'write' ? 'ack' : opcode);
         pending.done({ ok: false, reason: pending.broken ? 'incomplete answer' : 'no answer' });
       }, limit);
       try {
@@ -540,21 +549,34 @@ export class SmartBoxClient {
    * @returns {Promise<import('./messages.js').PedalMessage>}
    */
   async _read(message) {
+    return (await this._readAsking(message)).message;
+  }
+
+  /**
+   * `_read`, and with `wantAck` also whether a held acknowledgement arrived during any of the attempts (the
+   * rule-3 check). `stop` gives the reason and the error when both attempts get no complete answer.
+   * @param {Uint8Array} message
+   * @param {{ wantAck?: boolean, stop?: { reason: string, message: string } }} [options]
+   * @returns {Promise<{ message: import('./messages.js').PedalMessage, ackSeen: boolean }>}
+   */
+  async _readAsking(message, { wantAck = false, stop } = {}) {
     const wire = encodeHostMessage(message);
     const opcode = (message[0] << 8) | message[1];
     const what = hexBytes(message);
+    let ackSeen = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt === 1) {
         this.stats.retriedReads++;
         await this._delay(this.timeouts.retryDelay);
         this._assembler.reset();
       }
-      const result = await this._sendAndWait(wire, { kind: 'read', opcode, limit: this.timeouts.read });
-      if (result.ok) return result.message;
+      const result = await this._sendAndWait(wire, { kind: 'read', opcode, limit: this.timeouts.read, wantAck: wantAck && !ackSeen });
+      ackSeen ||= result.ackSeen;
+      if (result.ok) return { message: result.message, ackSeen };
       if (result.error) throw result.error; // a complete answer that does not fit the specification: asking again would not help
     }
-    this._stop(`no complete answer to ${what}, asked twice`);
-    throw new PedalSilentError(`no complete answer to ${what} after asking twice; the client has stopped sending`);
+    this._stop(stop?.reason ?? `no complete answer to ${what}, asked twice`);
+    throw new PedalSilentError(stop?.message ?? `no complete answer to ${what} after asking twice; the client has stopped sending`);
   }
 
   /**
@@ -569,13 +591,21 @@ export class SmartBoxClient {
     const result = await this._sendAndWait(wire, { kind: 'write', opcode: 0x1408, limit: this.timeouts.ack, confirm: options.confirm === true });
     if (result.ok) return { reports: result.reports, late: false };
     // Rule 3: do not repeat the write. One 12 43 read shows whether the pedal still answers; a held
-    // acknowledgement arrives together with its answer.
-    const check = await this._sendAndWait(encodeHostMessage(build.readCurrentPreset()), {
-      kind: 'read', opcode: OP_READ_CURRENT, limit: this.timeouts.read, wantAck: true,
-    });
-    if (!check.ok) {
-      this._stop(`no acknowledgement for ${what} and no answer to 12 43`);
-      throw new PedalSilentError(`no acknowledgement for ${what} and no answer to the 12 43 check; the client has stopped sending`);
+    // acknowledgement arrives together with its answer. The check is a read like any other: asked once more when
+    // its answer is lost or broken (rule 2, section 4.1), and only two failures stop the client.
+    let check;
+    try {
+      check = await this._readAsking(build.readCurrentPreset(), {
+        wantAck: true,
+        stop: {
+          reason: `no acknowledgement for ${what} and no answer to 12 43`,
+          message: `no acknowledgement for ${what} and no answer to the 12 43 check, asked twice; the client has stopped sending`,
+        },
+      });
+    } catch (error) {
+      // A complete answer that does not fit the specification: the pedal answers, the write stays unconfirmed.
+      if (!(error instanceof ProtocolError)) throw error;
+      throw new NotAcknowledgedError(`no acknowledgement for ${what}, and the 12 43 check got an answer that does not fit (${error.message}); whether it was applied is unknown, read back before going on`);
     }
     if (check.message.type === 'currentPreset') this.shadow.currentPreset = check.message.index;
     let acknowledged = check.ackSeen;

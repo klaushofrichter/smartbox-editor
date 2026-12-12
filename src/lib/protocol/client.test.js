@@ -246,17 +246,18 @@ test('rule 3: the same for a persistent write and for a write with reports befor
   clean(rig);
 });
 
-test('rule 4: no acknowledgement and no answer to 12 43: the client stops after exactly two messages', async () => {
+test('rule 4: no acknowledgement and no answer to 12 43, asked twice: the client stops after exactly three messages', async () => {
   const rig = createRig();
   const { client, pedal, run, sent, clock } = rig;
   await run(client.readLive());
   const from = sent.length;
   pedal.faults.goSilent();
   await assert.rejects(run(client.setModule(M.DRV, false)), PedalSilentError);
-  assert.deepEqual(log(sent, from), ['11 49 02 00 00 00 00 00 00 00', '12 43']);
+  // the 12 43 check is a read like any other: asked once more (rule 2), then the client stops
+  assert.deepEqual(log(sent, from), ['11 49 02 00 00 00 00 00 00 00', '12 43', '12 43']);
   assert.equal(client.state, 'stopped');
   await clock.advance(10000);
-  assert.equal(sent.length, from + 2, 'never keeps sending into silence');
+  assert.equal(sent.length, from + 3, 'never keeps sending into silence');
   clean(rig);
 });
 
@@ -286,6 +287,100 @@ test('14 08 01 is never taken as the acknowledgement of a write', async () => {
   assert.deepEqual(strays, [1]);
   assert.deepEqual(log(sent), ['11 42 01 20 01 00 0A', '12 43']);
   assert.equal(client.stats.lateAcks, 1);
+});
+
+// From a review of the code (not seen on the pedal): an acknowledgement says nothing about which write it answers.
+test('a late acknowledgement of an earlier write does not complete the write now waiting', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent, clock } = rig;
+  await run(client.readLive());
+  const volume = client.shadow.live.volume;
+  let dropAcks = true;
+  pedal.connect((bytes) => {
+    if (dropAcks && hexBytes(decodeFrame(bytes).data) === '14 08 00') return; // write A's acknowledgement is held up
+    client.receive(bytes);
+  });
+  await assert.rejects(run(client.setPresetVolume(10, { readBack: false })), NotAcknowledgedError);
+  // write B never reaches the pedal; while it waits, A's acknowledgement arrives after all
+  const send = pedal.send.bind(pedal);
+  pedal.send = (bytes) => { if (!(bytes[0] === 0xf0 && hexBytes(decodeFrame(bytes).data).startsWith('11 42'))) send(bytes); };
+  dropAcks = false;
+  const late = [];
+  client.on('lateAnswer', (a) => late.push(a.kind));
+  const shadow = [];
+  client.on('presetVolume', () => shadow.push('report'));
+  const mark = sent.length;
+  const b = client.setPresetVolume(20, { readBack: false });
+  await clock.advance(5);
+  client.receive(wire('14 08 00'));
+  await assert.rejects(run(b), NotAcknowledgedError, 'B was never applied and must not count as done');
+  assert.deepEqual(late, ['ack']);
+  assert.notEqual(client.shadow.live.volume, 20);
+  assert.equal(pedal.live.volume, 10, 'A was applied, B not');
+  assert.deepEqual(opcodes(sent, mark), ['11 42', '12 43']);
+  // B's ack was taken for A's, so nothing more is owed: the next write is acknowledged normally
+  pedal.send = send;
+  await run(client.setPresetVolume(volume, { readBack: false }));
+  assert.equal(client.stats.lateAnswers, 1);
+  assert.deepEqual(shadow, []);
+});
+
+test('the 12 43 check after a missing acknowledgement is asked once more when its answer is lost, and does not stop the client', async () => {
+  const rig = createRig();
+  const { client, pedal, run, sent } = rig;
+  let answers = 0;
+  pedal.connect((bytes) => {
+    const text = hexBytes(decodeFrame(bytes).data);
+    if (text === '14 08 00') return; // the acknowledgement is lost
+    if (text.startsWith('12 43') && answers++ === 0) return; // and so is the first answer to the check
+    client.receive(bytes);
+  });
+  await assert.rejects(run(client.setPresetVolume(10, { readBack: false })), NotAcknowledgedError);
+  assert.deepEqual(log(sent), ['11 42 01 20 01 00 0A', '12 43', '12 43']);
+  assert.equal(client.state, 'ready');
+  assert.equal(client.stats.retriedReads, 1);
+  // an answer to the check that does not fit: the pedal answers, so the write is unconfirmed, and nothing stops
+  pedal.connect((bytes) => {
+    const text = hexBytes(decodeFrame(bytes).data);
+    if (text === '14 08 00') return;
+    client.receive(text.startsWith('12 43') ? wire('12 43 00') : bytes);
+  });
+  await assert.rejects(run(client.setPresetVolume(11, { readBack: false })), (e) => e instanceof NotAcknowledgedError && /does not fit/.test(e.message));
+  assert.equal(client.state, 'ready');
+});
+
+test('a framing error from other traffic does not turn the client’s own late answers into somebody else’s', async () => {
+  // a read: its answer comes 1.5 s late, and a damaged frame of something else arrives while the client waits
+  const rig = createRig();
+  const { client, pedal, run, clock } = rig;
+  const late = [];
+  const reports = [];
+  const strays = [];
+  client.on('lateAnswer', (a) => late.push(a.kind));
+  client.on('report', (r) => { if (r.type !== 'dirty') reports.push(r.type); }); // 12 45 01 is the pedal's own report
+  client.on('stray', (s) => strays.push(s.status));
+  const damaged = () => { const bad = Uint8Array.from(wire('12 45 01')); bad[9] ^= 1; client.receive(bad); };
+  pedal.faults.when(0x1243, 'delay', 1, 1500);
+  const read = client.readCurrentPreset();
+  await clock.advance(10);
+  damaged();
+  assert.equal(await run(read), 0);
+  await clock.drain();
+  assert.equal(client.stats.framingErrors, 1);
+  assert.deepEqual([late, reports, strays], [['read'], [], []]);
+
+  // a write: its acknowledgement comes after the 12 43 check gave up on it
+  let held = null;
+  pedal.connect((bytes) => {
+    if (held === null && hexBytes(decodeFrame(bytes).data) === '14 08 00') { held = bytes; return; }
+    client.receive(bytes);
+  });
+  const write = client.setPresetVolume(10, { readBack: false });
+  await clock.advance(10);
+  damaged();
+  await assert.rejects(run(write), NotAcknowledgedError);
+  client.receive(held);
+  assert.deepEqual([late, reports, strays], [['read', 'ack'], [], []], 'the own late acknowledgement, not another program writing');
 });
 
 // --- the stray message after port open -------------------------------------------------------------------------------
