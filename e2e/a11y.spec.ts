@@ -24,26 +24,40 @@ test('the start screen', async ({ page, isMobile }) => {
   await expectAccessible(page);
 });
 
-test('the editor with every kind of control', async ({ page, isMobile }) => {
+// The editor in four states, a test each: eight scans (four states, two themes) in one test came near the 30 s limit
+// on every browser and over it on Firefox.
+test('the editor: sliders, the two sides, the footswitches as the preset has them', async ({ page, isMobile }) => {
   await openDemo(page, isMobile);
-  await expectAccessible(page); // AMP: sliders, the two sides; the footswitches as the preset has them
+  await expectAccessible(page);
+});
+
+test('the editor: a footswitch assignment changed, and a module not offered for the other one', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
   const drv = page.getByRole('button', { name: 'DRV on the left footswitch' });
   const was = await drv.getAttribute('aria-pressed');
   await drv.click();
   await expect(drv).toHaveAttribute('aria-pressed', was === 'true' ? 'false' : 'true');
-  await expectAccessible(page); // a footswitch assignment changed, and a module that is not offered for the other one
+  await expectAccessible(page);
+});
+
+test('the editor: switches and a note value', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
   await page.locator('.chain .mod', { hasText: 'DLY' }).click();
   await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Ping Pong' });
   await page.locator('.panel').getByRole('switch', { name: 'Sync' }).click();
   await expect(page.locator('.panel')).toContainText('Sync is on');
-  await expectAccessible(page); // switches, a note value
+  await expectAccessible(page);
+});
+
+test('the editor: the unsaved mark, choices, the log and the self-test', async ({ page, isMobile }) => {
+  await openDemo(page, isMobile);
   await page.locator('.chain .mod', { hasText: 'FX1' }).click();
   await page.locator('.panel').getByLabel('Effect').selectOption({ label: 'Touch Wah' });
   await expect(page.locator('.panel').getByRole('combobox', { name: 'Mode' })).toBeVisible();
   await page.getByRole('button', { name: 'Activity log and self-test' }).click();
   await page.getByRole('button', { name: 'Self-test: reads', exact: true }).click();
   await expect(page.getByRole('list', { name: 'Self-test results' }).getByRole('listitem')).toHaveCount(6);
-  await expectAccessible(page); // unsaved mark, switches, choices, the log and the self-test
+  await expectAccessible(page);
 });
 
 for (const [button, title] of [
