@@ -327,7 +327,7 @@ test('after a rebuild that renames a preset, the list, the header, the copy dial
   await dialog.getByRole('button', { name: 'Overwrite 1 preset on the pedal' }).click();
   await expect(dialog.getByTestId('restore-outcome')).toContainText('Done. 1 preset: 1 same settings.', { timeout: 15_000 });
   // what the library's check said is not lost, and the names were read once, last
-  await expect(dialog).toContainText('Saving P50: the library’s own check afterwards said “the stored preset read after the save differs from the live buffer”');
+  await expect(dialog).toContainText('Saving P50: the library’s own check afterwards said “the stored preset read after the save differs from the live buffer (2 reads)”');
   expect((await sentFrom(page, before)).at(-1)).toBe('12 40');
   expect(await persistentFrom(page, before)).toEqual(['11 4A']);
   expect((await presets(page))[49].name).toBe('RESTORE 1');

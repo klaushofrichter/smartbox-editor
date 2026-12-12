@@ -9,7 +9,7 @@ import { DEMO_CATALOG } from './catalog';
 import { demoName } from './demo';
 import { Editor, type Question } from './store.svelte';
 
-const FAST = { read: 80, ack: 80, retryDelay: 10, lateAck: 10, storeSettle: 5, controlChange: 1, follow: 5 };
+const FAST = { read: 80, ack: 80, retryDelay: 10, lateAck: 10, controlChange: 1, follow: 5 };
 /** Opcodes that overwrite stored data: settings (11 11, 11 16, 11 17), save (11 4A), copy (11 4B), rename (11 4C). */
 const PERSISTENT = new Set(['11 11', '11 16', '11 17', '11 4A', '11 4B', '11 4C']);
 
@@ -334,9 +334,10 @@ describe('live edits', () => {
     expect(editor.notice).toBe('');
   });
 
-  test('a save is read back without a settle second', async () => {
+  test('a save is read back after 150 ms and once more if needed, a copy after 50 ms, without a settle second', async () => {
+    // the pedal acknowledges a save before it stores it (SB-043): a read 53 ms after it held the old preset
     const { DEFAULT_TIMEOUTS } = await import('./protocol/client.js');
-    expect(DEFAULT_TIMEOUTS.storeSettle).toBe(50);
+    expect([DEFAULT_TIMEOUTS.storeSettle, DEFAULT_TIMEOUTS.storeRetry, DEFAULT_TIMEOUTS.copySettle]).toEqual([150, 150, 50]);
     expect(DEFAULT_TIMEOUTS.ack).toBeGreaterThanOrEqual(1000); // the acknowledgement of a save takes about 110 ms
   });
 
