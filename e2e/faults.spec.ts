@@ -57,8 +57,8 @@ test('silence: the editor stops sending, says so calmly, and reconnects on reque
   await expect(page.getByRole('button', { name: 'Increase Preset volume' })).toBeDisabled();
   await page.waitForTimeout(1500);
   expect((await receivedOpcodes(page)).length).toBe(sent);
-  // the write and the one check after it: nothing was repeated
-  expect((await receivedOpcodes(page)).slice(-2)).toEqual(['11 49', '12 43']);
+  // the write was not repeated; the 12 43 check after it was asked once more, as any read is (SB-043 (4))
+  expect((await receivedOpcodes(page)).slice(-3)).toEqual(['11 49', '12 43', '12 43']);
 
   // the pedal answers again once its port was left alone; the editor waits before it opens the port again
   await page.evaluate(() => window.__pedal!.sim.faults.wake());
