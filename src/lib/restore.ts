@@ -26,6 +26,8 @@ import {
 import type { Preset } from './protocol/messages.js';
 import type { StoredPreset } from './backups';
 import { divisionName, formatValue, paramLabel, type CatalogIndex } from './catalog';
+import { bit } from './diff';
+import { errorText, fileStamp } from './files';
 
 export type RestoreMode = 'factory' | 'backup';
 
@@ -57,7 +59,6 @@ const HEADER = ['formatVersion', 'moduleCount', 'slotsPerModule', 'layout'] as c
 const sameF = (a: number, b: number) => Object.is(Math.fround(a), Math.fround(b));
 const sameList = (a: readonly number[] | undefined, b: readonly number[] | undefined) =>
   Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
-const bit = (mask: number, n: number) => ((mask >>> n) & 1) === 1;
 const whole = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 
 /** Two presets are equal in every field a stored preset has: what the pedal would send as the same bytes. */
@@ -74,6 +75,10 @@ export function samePresetBytes(a: Preset, b: Preset): boolean {
 /** Name and preset equal: byte for byte the same stored record. */
 export const identical = (a: StoredPreset | { name: string; preset: Preset }, b: StoredPreset | { name: string; preset: Preset }) =>
   a.name === b.name && samePresetBytes(a.preset, b.preset);
+
+/** Why a name cannot be written, or nothing. */
+const nameProblems = (name: string): string[] =>
+  isValidName(name) ? [] : [`its name ${JSON.stringify(name)} cannot be written (1 to 10 of the characters the pedal shows)`];
 
 /** The parameter numbers the effect of a module uses, or null when the catalogue does not know the effect. */
 const usedSlots = (preset: Preset, module: number, catalog: CatalogIndex | null): number[] | null =>
@@ -138,7 +143,7 @@ export function rebuildProblems(wanted: StoredPreset, before: Preset, catalog: C
   const p = wanted.preset;
   const problems: string[] = [];
   if (!catalog) return ['no effect catalogue is loaded, so its effects and values cannot be checked'];
-  if (!isValidName(wanted.name)) problems.push(`its name ${JSON.stringify(wanted.name)} cannot be written (1 to 10 of the characters the pedal shows)`);
+  problems.push(...nameProblems(wanted.name));
   if (!sameList(p.section4, [1, 1])) {
     problems.push(`its section 0004 is ${Array.isArray(p.section4) ? p.section4.join(', ') : 'missing'}, not 1, 1 as in every preset read from a pedal; no message is known that writes it`);
   }
@@ -220,7 +225,7 @@ export function planRestore(mode: RestoreMode, indexes: number[], pedal: StoredP
     else if (mode === 'factory') action = { kind: 'copy', source: index + USER_PRESET_COUNT, rename: false };
     else {
       const source = copySource(wanted, pedal);
-      const nameProblem = isValidName(wanted.name) ? [] : [`its name ${JSON.stringify(wanted.name)} cannot be written (1 to 10 of the characters the pedal shows)`];
+      const nameProblem = nameProblems(wanted.name);
       if (source) action = source.rename && nameProblem.length ? { kind: 'skip', reasons: nameProblem } : { kind: 'copy', ...source };
       else if (samePresetBytes(before.preset, wanted.preset)) action = nameProblem.length ? { kind: 'skip', reasons: nameProblem } : { kind: 'rename' };
       else {
@@ -373,8 +378,6 @@ export interface RunHooks {
 /** Something a run found that it does not go on from. */
 class RestoreStop extends Error {}
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
 /** What the stored preset is, against what was wanted. */
 export function judge(wanted: StoredPreset, got: { name: string; preset: Preset }, catalog: CatalogIndex | null): { outcome: 'identical' | 'same-settings' | 'failed'; detail: string; unused: number } {
   if (identical(wanted, got)) return { outcome: 'identical', detail: 'Identical to what was wanted, byte for byte.', unused: 0 };
@@ -485,7 +488,7 @@ export async function runRestore(rows: PlanRow[], io: RestoreIO, catalog: Catalo
       }
       done(r);
     } catch (e) {
-      const why = message(e);
+      const why = errorText(e);
       let state: string;
       let outcome: Outcome = 'failed';
       if (persistent === 0) {
@@ -544,8 +547,7 @@ export interface ReportInfo {
 
 /** "smartbox-restore-report-2026-12-11-0930.txt", in local time. */
 export function reportFilename(started: Date): string {
-  const two = (n: number) => String(n).padStart(2, '0');
-  return `smartbox-restore-report-${started.getFullYear()}-${two(started.getMonth() + 1)}-${two(started.getDate())}-${two(started.getHours())}${two(started.getMinutes())}.txt`;
+  return `smartbox-restore-report-${fileStamp(started)}.txt`;
 }
 
 /** One line: how many presets ended how. */
