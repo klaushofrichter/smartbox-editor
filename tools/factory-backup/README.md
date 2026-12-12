@@ -57,7 +57,8 @@ If one check fails it says which and writes nothing.
 
 For those who want to check the tool's reading (`firmware.mjs`):
 
-- Header: `HTFW`, the product name at 0x0C, the version at 0x1C, then from 0x38 one 16-byte entry per section:
+- Header: `HTFW`, the product name at 0x0C, a version field at 0x1C (`V`, 1, 0, 5 in V1.0.5, other bytes in
+  V1.0.6; the tool takes the version from the text `V1.0.x` in the data instead), then from 0x38 one 16-byte entry per section:
   tag, address, offset, size (little-endian). Section data starts at 0x88. Nothing is compressed or encrypted.
 - A factory preset is a 0x400-byte record `A5 5A 01 00 FF FF`, a 16-bit length 0x198, two bytes, the name
   (11 bytes), volume (1), tempo (2), the mask of switched-on modules (2), two bytes, the chain (10), ten 32-bit

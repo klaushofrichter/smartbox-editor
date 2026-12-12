@@ -5,6 +5,7 @@ import { MODULE_COUNT, PRESET_COUNT, presetLabel } from './protocol/index.js';
 import type { Preset } from './protocol/messages.js';
 import type { CatalogIndex } from './catalog';
 import { presetDiff, type DiffRow } from './diff';
+import { fileStamp } from './files';
 
 export const BACKUP_FORMAT = 'smartbox-editor-backup';
 export const BACKUP_VERSION = 1;
@@ -35,8 +36,7 @@ export function makeBackup(presets: StoredPreset[], { created = new Date(), app,
 
 /** "smartbox-backup-2026-12-11-0930.json", in local time. */
 export function backupFilename(created: Date): string {
-  const two = (n: number) => String(n).padStart(2, '0');
-  return `smartbox-backup-${created.getFullYear()}-${two(created.getMonth() + 1)}-${two(created.getDate())}-${two(created.getHours())}${two(created.getMinutes())}.json`;
+  return `smartbox-backup-${fileStamp(created)}.json`;
 }
 
 const isInts = (v: unknown, length?: number): v is number[] => Array.isArray(v) && (length === undefined || v.length === length) && v.every((n) => Number.isInteger(n));
@@ -75,6 +75,9 @@ export function parseBackup(text: string): BackupFile {
   });
   return { format: BACKUP_FORMAT, version: BACKUP_VERSION, created: data.created, app: String(data.app ?? ''), firmware: typeof data.firmware === 'string' ? data.firmware : null, presets: data.presets };
 }
+
+/** A backup as the text of its file. */
+export const backupText = (backup: BackupFile) => `${JSON.stringify(backup, null, 1)}\n`;
 
 export interface CompareRow {
   index: number;

@@ -540,3 +540,27 @@ that acts on them.
   (4) Firmware V1.0.6, as the hardware session read its firmware file, differs from V1.0.5 in one timing constant
   only: factory presets, effect table and names are identical. The status says that V1.0.6 has the same presets
   and effects, and that the editor was not run on it.
+- **SB-043 · 2026-12-11 · Claude** — A save is read back after 150 ms, and once more if needed. In the restore runs
+  on a pedal (11 December 2026, restore run 2, found afterwards in the listener log; research repository
+  `docs/editor-hardware-test.md`, "After the save, read back too early") the pedal acknowledged the save (`11 4A`)
+  **before it stored it**: the library's stored read of P50, answered 53 ms after the acknowledgement, still held
+  the old preset; the restore's own read at +81 ms held the new one, equal to the live buffer and the file. The
+  library's check after the save therefore failed with "differs from the live buffer", and the restore noted it as
+  a complaint although nothing was wrong. This replaces SB-014 (4) and corrects SB-042 (1), which took the
+  restore's own read for the library's.
+  (1) The library (synced from the research repository) now waits 150 ms after the acknowledgement of a save or a
+  rename, and if the stored preset or the name does not show it yet, reads once more after another 150 ms; only a
+  second read that still differs is a failure, and its message says "(2 reads)". A copy (`11 4B`) keeps its 50 ms:
+  a read 53 ms after its acknowledgement already held the copy, in three runs. Its simulated pedal stores a save
+  80 ms after the acknowledgement, so the tests run against the pedal's timing.
+  (2) The restore keeps its own read and judgement of every stored result (SB-030) and still notes what the
+  library says. With the longer wait the library's complaint appears in the run report only when the stored
+  preset really differs after two reads; a test checks that a save stored 80 ms or 200 ms after its
+  acknowledgement gives none.
+  (3) The unit tests use the library's store timing instead of a shortened one. The hardware status in About says
+  what happened on the pedal.
+  (4) The same sync brings three fixes from a code review of the library (not seen on a pedal): a late
+  acknowledgement of an earlier write no longer completes the write that is waiting; the `12 43` check after a
+  missing acknowledgement is asked once more before the client stops (so the editor's "the pedal stopped
+  answering" banner comes after write, `12 43`, `12 43`); and a broken frame from other traffic no longer makes
+  the editor's own late answer look like another program ("Another program seems to be talking to the pedal").

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openFirmware, factoryPresets, effectTable } from './firmware.mjs';
+import { openFirmware, firmwareVersion, factoryPresets, effectTable } from './firmware.mjs';
 import { buildBackups, checkPresets, compareWithApp, differing, toPreset } from './factory-backup.mjs';
 import { loadAppCatalog, readAppCatalog } from './app.mjs';
 import { encodeStored } from '../../src/lib/protocol/sim/encode.js';
@@ -105,4 +105,15 @@ test('differences from the app catalogue are listed', () => {
 test('a file that is not firmware is refused', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'fw-')), 'x.bin'); writeFileSync(path, 'hello world, this is not firmware');
   assert.throws(() => openFirmware(path), /not an HTFW/);
+});
+
+test('the version comes from the version text, the header field only when there is none', () => {
+  const head = (field) => { const b = Buffer.alloc(0x40); b.write('HTFW'); Buffer.from(field).copy(b, 0x1c); return b; };
+  const withText = (b, t) => Buffer.concat([b, Buffer.from([0x3f]), Buffer.from(t, 'latin1'), Buffer.from([0, 0])]);
+  assert.equal(firmwareVersion(withText(head([0x42, 0, 0, 4]), 'V1.0.6')), 'V1.0.6');
+  assert.equal(firmwareVersion(withText(head([0x56, 1, 0, 5]), 'V1.0.5')), 'V1.0.5');
+  assert.equal(firmwareVersion(head([0x56, 1, 0, 5])), 'V1.0.5');
+  assert.equal(firmwareVersion(head([0x42, 0, 0, 4])), null);
+  assert.equal(firmwareVersion(withText(withText(head([0x56, 1, 0, 5]), 'V1.0.5'), 'V1.0.6')), null);
+  assert.equal(firmwareVersion(withText(head([0x42, 0, 0, 4]), 'V0.0.02')), null);
 });
