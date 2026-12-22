@@ -42,7 +42,7 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -52,16 +52,25 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium firefox webkit
       # The browsers' system libraries and fonts from apt: apt tries each file again and waits for dpkg's lock,
-      # which an earlier attempt's apt-get can still hold; the install is tried up to three times. Only this
-      # setup is retried, never a check.
+      # which an earlier attempt's apt-get can still hold; the install is tried up to three times. An attempt that
+      # runs out of time leaves the apt-get it started as root behind, still downloading and holding the lock through
+      # every retry (#21, a slow mirror, 2026-12-22): it is ended first, then dpkg finishes its work. Packages
+      # already downloaded are kept, so a retry goes on where the last one stopped. Only this setup is retried,
+      # never a check. As extra-games E-114.
       - name: Browsers' system dependencies
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
-          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nDPkg::Lock::Timeout "300";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-retries > /dev/null
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nDPkg::Lock::Timeout "120";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-retries > /dev/null
           for i in 1 2 3; do
-            timeout 270 npx playwright install-deps chromium firefox webkit && exit 0
+            if [ "$i" -gt 1 ]; then
+              sleep $(((i - 1) * 15))
+              sudo pkill -TERM -x apt-get || true
+              for _ in $(seq 10); do pgrep -x apt-get > /dev/null || break; sleep 1; done
+              sudo pkill -KILL -x apt-get || true
+              sudo timeout -k 5 90 sh -c 'export DEBIAN_FRONTEND=noninteractive; dpkg --configure -a; apt-get -f install -y' || true
+            fi
+            timeout -k 10 360 npx playwright install-deps chromium firefox webkit && exit 0
             echo "::warning::installing the browsers' system dependencies failed (attempt $i of 3)"
-            sleep $((i * 15))
           done
           exit 1
       # Chromium: every flow against the simulated pedal. Pixel, iPhone (WebKit) and Firefox: the page without a
