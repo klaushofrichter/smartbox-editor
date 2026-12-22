@@ -24,16 +24,16 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.0",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/node": "^26.6.12",
     "@typescript/native": "npm:typescript@^7.0.2",
     "chrome-launcher": "^1.2.3",
-    "lighthouse": "^13.0.0",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.7.9",
+    "lighthouse": "^13.9.0",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
     "typescript": "^6.0.3",
-    "vite": "^8.4.1",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
