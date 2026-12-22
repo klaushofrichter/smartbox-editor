@@ -304,6 +304,8 @@ describe('small things the pages show', () => {
   test('the terms have a version and name who this is not', () => {
     expect(TERMS_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(termsHtml()).toMatch(/not a SONICAKE product/);
+    // a link keeps its full address and shows it without https:// (Lighthouse's link-text audit)
+    expect(termsHtml()).toContain('<a href="https://klaushofrichter.github.io/smartbox-editor/" target="_blank" rel="noopener">klaushofrichter.github.io/smartbox-editor</a>');
     expect(termsHtml()).toMatch(/<h2>You use it at your own risk<\/h2>/);
   });
 });
