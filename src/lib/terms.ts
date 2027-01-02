@@ -15,7 +15,8 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 function inline(text: string): string {
   return esc(text)
-    .replace(/&lt;(https:\/\/[^\s&]+)&gt;/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')
+    // The address without its https:// and closing slash: Lighthouse rates a whole URL as link text as not descriptive.
+    .replace(/&lt;(https:\/\/([^\s&]+?)\/?)&gt;/g, '<a href="$1" target="_blank" rel="noopener">$2</a>')
     .replace(/`([^`]+)`/g, '<code>$1</code>');
 }
 
